@@ -205,6 +205,11 @@ Windows are chosen in this order. A candidate whose window shares an issue time 
    - `figures.py` and the four pages, with the §2.3 disclosures and §2.5 behaviour;
    - `AppTest` tests on a fake source, covering V1, V3, V4 and V5's checks on synthetic responses;
    - a first measurement of page run times, to estimate step 5's duration. If S's judging would take over 2 hours, re-ask.
+   - **Outcome (2026-11-28):** code `ea591f3`; see the handoff. 768 unit tests pass (72 new page tests). Changed or decided while building (for the user's review):
+     - **The point forecast is orange, not blue** (a change to the question round's palette). Rendered, a dark blue point line could hardly be told from the actuals' ink line. Orange is slot 2 of the same validated palette: against the ink, worst CVD ΔE 42.0 light and 30.6 dark. The bands stay blue.
+     - **Layout details:** the forecast chart starts 6 h before the issue time. The anomaly browser's window is 7 days, 30 days (the default) or 1 year before *t*. The live app opens at the last issue time; the snapshot's opening moment is left to step 4. A moment can be linked as `/?t=…`. The default page is served at `/`, so `/forecast` shows "Page not found".
+     - **The checks are code now:** `src/gridcast/showcase/checks.py` judges V1 (charts), V3 and V4 from what `AppTest` exposes. Each table sits in a container keyed `table-<name>`, because Streamlit drops a read-only table's own key. **Open for step 5:** V1 for tables. Only specific unit tests check table values so far.
+     - **Timing (informal, the live API, one window of 12 moments):** the four views of one moment took 0.62 s including judging, with the explanation request about 0.37 s of it. Every lead's explanation figure with its fidelity check took 3.3 ms. S would take about 25 min: about 8 min for the default states, 2 min for the extra runs and 12 min for the 221,184 builds. That is under the 2-hour threshold, so no re-ask.
 3. **Local service:** the Compose `dashboard` service and `make dashboard-up` / `dashboard-down`, plus a smoke check against the running API (informal).
 4. **Snapshot.**
    - **4a (code):** `gridcast dashboard-windows`, then `docs/m6_snapshot_windows.md` committed. `gridcast dashboard-snapshot`, `SnapshotSource`'s download and hash check, and `dashboard/snapshot.json`.

@@ -2,6 +2,23 @@
 
 Read this, then [`m6_plan.md`](m6_plan.md). For the M5 history, see [`m5_handoff.md`](m5_handoff.md) and [`m5_plan.md`](m5_plan.md).
 
+> **Update, 2026-11-28 (step 2 done):** the pages, code `ea591f3` (local, not pushed; on `m6-dashboard`). The question round is recorded in `fdf72f7`; the user chose every recommendation.
+> - **What exists:** `dashboard/streamlit_app.py` (entry point), `src/gridcast/dashboard/app.py` (sidebar, navigation, V5 guard, `run_page` for `AppTest`), `figures.py` (pure builders; each trace's `meta` names its source and layer), `pages/` (the four views), `palette.py`, `text.py`. `src/gridcast/showcase/checks.py` holds the V1/V3/V4 checks that step 5 reuses.
+> - **Run it:** `GRIDCAST_DASHBOARD_SOURCE=api GRIDCAST_DASHBOARD_API_URL=http://127.0.0.1:8001 uv run streamlit run dashboard/streamlit_app.py` (Compose comes in step 3).
+> - **Tests:** 72 page tests on `SyntheticApi` (`tests/dashboard_fixtures.py`). Each view at five moments, with hindsight on and off, passes V1/V3/V4. Controls prove each check bites. The V5 cases pass. 768 unit tests, ruff and mypy pass.
+> - **Caught while building:**
+>   - Streamlit drops a read-only table's key, so the table checks first ran on nothing (all tables collapsed onto one key). Tables now sit in keyed containers.
+>   - Looking at the rendered pages showed four problems, all fixed: the forecast line was hard to tell from the actuals (now orange), the step-button labels were truncated, the explanation's family names were clipped, and lead labels read "2.58333 h".
+> - **For the user's review** (plan §4, step 2):
+>   - The point forecast is orange, not the blue the question round described.
+>   - The forecast chart shows 6 h before the issue time.
+>   - The anomaly window is 7 days, 30 days (default) or 1 year.
+>   - The live app opens at the last issue time.
+>   - `/forecast` shows "Page not found"; links use `/?t=…`.
+> - **Informal checks against the live API** (the `9e70b42` image): the checks found no problem at 5 moments × 4 views × hindsight on/off. Timing put S at about 25 min (under the 2-hour threshold, so no re-ask).
+> - **Open for step 5:** V1 for tables (charts only so far). The verifier also needs the seeded explanation lead and the evolution targets of S.
+> - **Next: step 3:** the Compose `dashboard` service, `make dashboard-up` / `dashboard-down`, and a smoke check against the running API.
+
 > **Update, 2026-11-28 (step 1 done):** the data layer and replay rules, code `2310b86` (local, not pushed; on `m6-dashboard`).
 > - **What exists:** `src/gridcast/dashboard/` with `source.py` (`ApiSource`, `SnapshotSource`, `RecordingSource`, `CachingSource` and `Archive`, the pages' requests), `asof.py` (the §2.1 rules), `times.py` and `settings.py`. Also the `dashboard` dependency group, `dashboard/requirements.txt` (`make dashboard-requirements`), and `tests/dashboard_fixtures.py` (a fake source, synthetic bodies) for step 2's page tests.
 > - **Tests:** 81 new (import isolation, static and at run time; the requirements drift; the merge gap tied to the config; property tests of every §2.1 rule, including off-grid minutes and the split boundary). 696 unit tests, ruff and mypy pass.
