@@ -36,7 +36,7 @@ import json
 import threading
 import zipfile
 from collections import OrderedDict
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -202,7 +202,10 @@ class SnapshotSource:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._zip = zipfile.ZipFile(path)
+        try:
+            self._zip = zipfile.ZipFile(path)
+        except (OSError, zipfile.BadZipFile):
+            raise SourceError(f"{path.name} is not a readable snapshot file.") from None
         self._lock = threading.Lock()
         try:
             manifest = json.loads(self._zip.read(MANIFEST))
@@ -357,6 +360,46 @@ def sha256_file(path: Path) -> str:
 # --------------------------------------------------------------------------- the pages' requests
 
 
+def meta_request() -> Request:
+    return Request.of("/v1/meta")
+
+
+def demand_request(issue_time: dt.datetime) -> Request:
+    return Request.of("/v1/forecasts/demand", issue_time=issue_time)
+
+
+def price_request(issue_time: dt.datetime) -> Request:
+    return Request.of("/v1/forecasts/price", issue_time=issue_time)
+
+
+def explain_request(issue_time: dt.datetime) -> Request:
+    """Every lead at once (the explanation view picks one), so the live and snapshot apps
+    make the same request and it is fetched once per issue time."""
+    return Request.of("/v1/forecasts/demand/explain", issue_time=issue_time)
+
+
+def evolution_request(target_end: dt.datetime) -> Request:
+    return Request.of("/v1/forecasts/demand/evolution", target_end=target_end)
+
+
+def actuals_request(day: dt.date) -> Request:
+    """The 288 intervals of one NEM day."""
+    start, end = nem_day_window(day)
+    return Request.of("/v1/actuals", start=start, end=end)
+
+
+def event_request(event_id: int) -> Request:
+    return Request.of(f"/v1/anomalies/{int(event_id)}")
+
+
+@dataclass(frozen=True)
+class EventList:
+    """Every served event, in the API's order, and the requests of its pages."""
+
+    events: list[Any]
+    requests: list[str]
+
+
 class Archive:
     """The requests the pages make, through one source. Every method but :meth:`health`
     returns the parsed body of a 200 and raises :class:`ApiError` otherwise."""
@@ -375,31 +418,27 @@ class Archive:
         return self.source.fetch(Request.of("/health"))
 
     def meta(self) -> Any:
-        return self.get(Request.of("/v1/meta"))
+        return self.get(meta_request())
 
     def demand(self, issue_time: dt.datetime) -> Any:
-        return self.get(Request.of("/v1/forecasts/demand", issue_time=issue_time))
+        return self.get(demand_request(issue_time))
 
     def price(self, issue_time: dt.datetime) -> Any:
-        return self.get(Request.of("/v1/forecasts/price", issue_time=issue_time))
+        return self.get(price_request(issue_time))
 
     def explain(self, issue_time: dt.datetime) -> Any:
-        """Every lead at once (the explanation view picks one), so the live and snapshot
-        apps make the same request and it is fetched once per issue time."""
-        return self.get(Request.of("/v1/forecasts/demand/explain", issue_time=issue_time))
+        return self.get(explain_request(issue_time))
 
     def evolution(self, target_end: dt.datetime) -> Any:
-        return self.get(Request.of("/v1/forecasts/demand/evolution", target_end=target_end))
+        return self.get(evolution_request(target_end))
 
     def actuals_day(self, day: dt.date) -> Any:
-        """The 288 intervals of one NEM day."""
-        start, end = nem_day_window(day)
-        return self.get(Request.of("/v1/actuals", start=start, end=end))
+        return self.get(actuals_request(day))
 
     def event(self, event_id: int) -> Any:
-        return self.get(Request.of(f"/v1/anomalies/{int(event_id)}"))
+        return self.get(event_request(event_id))
 
-    def events(self, meta: Mapping[str, Any]) -> list[Any]:
+    def events(self, meta: Mapping[str, Any]) -> EventList:
         """Every served (v2) event, paged through in the API's order. The window is fixed by
         ``meta``: from the first run's first event to just after the last run's last one
         (``first_event``/``last_event`` are first interval ends; ``end`` is exclusive)."""
@@ -407,19 +446,20 @@ class Archive:
         firsts = [parse_utc(r["first_event"]) for r in runs if r["first_event"] is not None]
         lasts = [parse_utc(r["last_event"]) for r in runs if r["last_event"] is not None]
         if not firsts or not lasts:
-            return []
+            return EventList([], [])
         start = min(firsts)
         end = max(lasts) + dt.timedelta(minutes=int(meta["lead_minutes"]))
-        return list(self._event_pages(start, end))
-
-    def _event_pages(self, start: dt.datetime, end: dt.datetime) -> Iterator[Any]:
+        events: list[Any] = []
+        keys: list[str] = []
         after: str | None = None
         for _ in range(MAX_PAGES):
-            page = self.get(
-                Request.of("/v1/anomalies", start=start, end=end, limit=EVENTS_PAGE, after=after)
+            request = Request.of(
+                "/v1/anomalies", start=start, end=end, limit=EVENTS_PAGE, after=after
             )
-            yield from page["events"]
+            page = self.get(request)
+            keys.append(request.key)
+            events.extend(page["events"])
             after = page["next"]
             if after is None:
-                return
+                return EventList(events, keys)
         raise SourceError(f"the event list did not end after {MAX_PAGES} pages")

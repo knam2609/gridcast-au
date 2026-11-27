@@ -187,7 +187,8 @@ def test_every_event_is_paged_through_once() -> None:
 
     fake = FakeSource(handler=handler)
     got = Archive(fake).events(meta)
-    assert [e["event_id"] for e in got] == list(range(1, 8))
+    assert [e["event_id"] for e in got.events] == list(range(1, 8))
+    assert got.requests == fake.calls
     window = "end=2026-09-21T16:50:00Z&limit=500&start=2022-05-01T23:30:00Z"
     assert fake.calls == [
         f"/v1/anomalies?{window}",
@@ -201,7 +202,7 @@ def test_no_events_without_a_run_range() -> None:
     for run in meta["anomalies"]:  # runs without events
         run["first_event"] = run["last_event"] = None
     fake = FakeSource()
-    assert Archive(fake).events(meta) == []
+    assert Archive(fake).events(meta) == src.EventList([], [])
     assert fake.calls == []
 
 
