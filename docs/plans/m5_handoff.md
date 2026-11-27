@@ -2,6 +2,8 @@
 
 Read this, then [`m5_plan.md`](m5_plan.md). For the M4 history, see [`m4_handoff.md`](m4_handoff.md) and [`m4_plan.md`](m4_plan.md).
 
+> **Update, 2026-11-28 (M5 closed, M6 started):** the notes below say "local, not pushed", but they were written before the push. **M5 was pushed and merged into `main` on 2026-11-28** (merge commit: PR #5 → `0ed280d`). The remote branch `m5-api` is kept. M6 continues on `m6-dashboard`, branched from `main`; start from [`m6_handoff.md`](m6_handoff.md).
+
 > **Update, 2026-11-27 (twenty-eighth session, end): M5 is complete** (local, not pushed; branch `m5-api`).
 > - **README `392c9f4`:** a method section, *The API* (what is served, the endpoints and their fields, how exactness is kept, P1–P6), then the M5 results first under *Results*. M5 lines were also added to *Failure cases*, *Operational implications*, *Limitations* and *Reproduction*, the diagram, the layer table, the status block and the layout. Every number comes from `reports/m5_api.md` or the earlier reports, and every curl line answered 200 against the container.
 > - **Failure cases written down:** explain's narrow margin (p95 427.0 ms against 500 ms; p99 537.8 ms, maximum 605.9 ms; one worker, no load test), and the point outside its own 50% interval (19.2% development, 29.3% holdout, mostly below).

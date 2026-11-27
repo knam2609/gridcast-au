@@ -1,0 +1,235 @@
+# Milestone 6 plan: the dashboard
+
+**Goal:** a dashboard that shows what milestones 1–5 produced, through the M5 API only:
+- the demand forecasts with their 50/80/95% intervals, and the price baselines;
+- the anomaly events (recipe v2) with their evidence;
+- per-forecast explanations (SHAP);
+- how forecasts of one target evolved, and the scored metrics.
+
+It replays the archive **as of a chosen moment**: it shows what was known then, and shows what happened afterwards only in a separately labelled hindsight layer. It runs locally against the API. A **public snapshot**, recorded from the API and checked equal to it, lets anyone open it without the stack.
+
+**Status:** planned 2026-11-28 after two question rounds with the user, on branch `m6-dashboard` from `main` at `0ed280d` (M1–M5 merged). The user chose every recommendation (§1); one choice was re-asked after a size correction and the recommendation chosen again. The success criteria in §3 were fixed before any dashboard code existed. Local, not pushed.
+
+## 1. Decisions (agreed 2026-11-28)
+
+| Topic | Decision |
+|---|---|
+| Hosting | **Local + public snapshot.** The full dashboard runs locally in Compose against the API. A second deployment reads a snapshot exported from the API and checked equal to it, and is hosted free. No API or database is public, and recompute stays local |
+| Stack | **Streamlit + Plotly**, in Python. The app calls the API from the server. Pages are tested headlessly with Streamlit's `AppTest` |
+| Views | **All four:** forecast explorer, anomaly browser, forecast explanation, evolution + scorecard |
+| Framing | **Replay "as of" a moment.** The user picks a moment *t*, and the dashboard shows what was known at *t*. What happened after *t* is shown only in a labelled hindsight layer. Each step forward is one issue time (30 min) |
+| Snapshot contents | **Rule-picked windows, including failures:** 8 two-day windows chosen by the rule in §2.6, which is fixed before export. Every issue time inside them is included, as are all 1,127 v2 events and **explanations at every lead** (re-asked; see the correction below) |
+| Snapshot storage | **A GitHub Release asset.** Its SHA-256 is recorded in the repo. The public app downloads it at start and refuses it if the hash differs. Publishing the release and deploying the app are the user's actions |
+| Criteria | **V1–V5, speed reported only** (§3) |
+| Open alerts | **"Open alert" without detail.** An event still open at *t* appears only as "alert open since ⟨first interval⟩". Its tier, peak, detectors, evidence and summary stay hidden until it has closed |
+
+**Corrected during planning (2026-11-28), and re-asked:** in the second question round I gave one issue time's all-lead explanation as about 0.4 MB gzipped. That figure was extrapolated from one lead's compression ratio, not measured. Measured, it is 136 KB. On that basis the user had chosen explanations at 5 fixed leads (a snapshot of about 28 MB). With the measured figure, every lead costs about 126 MB. The question was asked again with both sizes, and the user chose every lead.
+
+**Measured during planning** (the running API: the clean image of `9e70b42` that M5's verification used; informal; each response gzipped at level 9 on its own):
+- **Per issue time:** demand forecast with intervals 16.0 KB; price baselines 4.6 KB.
+- **Explanations:** one lead 1.7 KB; all 288 leads 136 KB (1.05 MB raw).
+- **Evolution and actuals:** evolution of one target 2.9 KB; one NEM day of actuals 4.6 KB.
+- **Anomalies:** 500 event summaries 27.0 KB; every v2 event's detail with its evidence, 3.45 MB in all (1,127 responses, 13.5 MB raw).
+- **Snapshot estimate:** about **126 MB**. Per window: 96 issue times (demand, price, every lead's explanation), 96 evolution targets and 4 days of actuals, about 15.3 MB; 8 windows come to about 123 MB. Every event's detail adds 3.45 MB. With 5 fixed leads it would have been about 28 MB.
+- **Response times:** explain took 51 ms for one lead and 205 ms for all leads (one holdout issue time; M5's P5 measured a p95 of 427 ms for all leads); event details had a median of 1.3 ms; the stored endpoints took 5–17 ms.
+- **Data coverage:** 769 of 774 development target days, and 364 of 366 holdout days, have every one of their 13,824 (issue time, lead) pairs stored. The rest are edge days. Days with no stored forecast at all are absent.
+- **The event-merge rule:** an event closes after 30 quiet minutes (`anomalies.events.merge_gap_minutes`). So whether an event is complete is known only at its last interval + 30 min.
+- **Evidence timing:** each evidence item is labelled `known at the time` (relative to the event's peak) or `retrospective`. In v2's events only three paths are retrospective: `weather.era5_temp` (all 1,127 events), `forecasts.aemo_predispatch_latest` (305) and `forecasts.aemo_predispatch_dayahead` (207). The fact-only summaries use none of them (they read `event.*`, `flags.span` and `values.*` only).
+
+**Added by this plan (for the user's review):**
+- **The API is not changed.** It is M5's verified contract. Every value the dashboard shows comes from an API response. A constant the API doesn't serve (the 30-minute merge gap) is a dashboard setting, and a unit test ties it to `configs/base.yaml`.
+- **The dashboard computes no new numbers.** It converts times (UTC → NEM time, UTC+10, and local Victorian time where labelled) and chooses which served values to show. Errors, coverage and the like are not computed. The scorecard shows the pooled metrics `/v1/meta` serves.
+- **`src/gridcast/dashboard/` imports nothing else from `gridcast`** (a unit test enforces this). It is an API client. So the public app needs only Streamlit, Plotly and httpx: a `dashboard` dependency group, pinned in `dashboard/requirements.txt` from `uv.lock`, with a drift test. The API image keeps its current dependencies.
+- **One data-source interface, two implementations:** `ApiSource` (httpx to the API) and `SnapshotSource` (the recorded responses). The pages cannot tell which one they use. The exporter drives the same request code over every snapshot moment and records each request with its response, so the snapshot holds exactly what the pages ask for. A request missing from the snapshot shows "not in the public snapshot".
+- **Requests are aligned so moments share them.** Actuals are fetched by whole NEM days. The v2 event list is fetched once, paged through completely, and filtered by *t* on the client.
+- **Explanations are requested once per issue time, all leads, and cached** (M5's advice: one lead at a time, or cache). The explanation view picks the chosen lead out of that response, so the live and snapshot apps make the same request. Live, the first look at an issue time waits for it (205 ms measured; M5's p95 427 ms, p99 538 ms).
+- **Evolution targets are half-hourly:** the view offers the 48 half-hour targets of the shown forecast, live and in the snapshot, so both make the same requests (96 targets per window).
+- **Ports and Compose:** a `dashboard` service with profile `dashboard`, on 127.0.0.1 at `GRIDCAST_DASHBOARD_PORT` (default 8501, free on this Mac). It talks to the `api` service over the Compose network. `make dashboard-up` / `dashboard-down`.
+
+## 2. Design
+
+### 2.1 As-of rules (the replay)
+
+At a moment *t* (UTC, any minute in the published range):
+
+| Item | Known at *t* (drawn normally) | Hindsight layer (labelled, can be switched off) |
+|---|---|---|
+| Demand forecast | The forecast of the latest issue time ≤ *t* (30-minute grid), with its intervals | — |
+| Price baselines | Those of the same issue time | — |
+| Actuals | Intervals ending ≤ *t* | Intervals ending after *t*, up to the forecast's last target |
+| Evolution of a target *T* | Forecasts of *T* issued ≤ *t*; the actual at *T* if *T* ≤ *t* | The actual at *T* when *T* > *t* |
+| Explanation | Of the shown forecast (issued ≤ *t*), any lead | — |
+| Anomaly event, first interval > *t* | Absent | Absent |
+| Anomaly event, open at *t* (first interval ≤ *t* < last interval + 30 min) | "Alert open since ⟨first interval⟩" and nothing else | — |
+| Anomaly event, closed by *t* | Every field. Evidence items labelled `known at the time` | Evidence items labelled `retrospective` |
+| Scorecard (pooled metrics) | — | The whole page is labelled as whole-period hindsight |
+
+- The hindsight layer has one switch for the whole app. Whether it is on by default is decided in step 2's question round. Its marks are styled and named differently, e.g. "Actual (after *t*, hindsight)".
+- *t* is chosen with a date-time picker and step buttons (± one issue time, ± one day). Splits are labelled (development / holdout) wherever a forecast is shown.
+
+### 2.2 Views
+
+1. **Forecast explorer:**
+   - the 24-hour demand forecast issued at the latest issue time ≤ *t*, its 50/80/95% bands, and the actuals (known, then hindsight);
+   - the two price baselines on a second chart;
+   - the split label, the issue time, and the leads without a stored forecast.
+2. **Anomaly browser:**
+   - the v2 events on a timeline (as of *t*), filtered by tier, category and detector;
+   - a list, and an event's detail: summary, evidence grouped as the API groups it, with each item's source and its `known` label.
+3. **Forecast explanation:**
+   - for a chosen lead of the shown forecast, the base value and the feature contributions with their values (SHAP, M4's decomposition), as the API serves them;
+   - the E1 gate result the API returns.
+4. **Evolution + scorecard:**
+   - every forecast of a chosen target *T* issued ≤ *t*, against the issue time;
+   - the pooled metrics per product and split from `/v1/meta`, with every disclosure.
+
+The layout, the default lead and target, and the hindsight default are fixed in step 2's question round.
+
+### 2.3 Disclosures (V4)
+
+Each view shows the `/v1/meta` disclosure texts verbatim where they apply, plus the dashboard's own notes:
+
+| View | Disclosures |
+|---|---|
+| Forecast explorer | `intervals_rearranged`; `dev_forecasts_looked_at_twice` (when the split is development); `price_baselines`; `archive_not_live`. Note: the point forecast can lie outside its own 50% interval (CQR is not centred on the point) |
+| Anomaly browser | `anomaly_v2_post_hoc`; `archive_not_live`. Note: the open-alert rule (§2.1) |
+| Forecast explanation | `dev_forecasts_looked_at_twice` (development). Note: contributions describe the model's arithmetic, not causes |
+| Evolution + scorecard | `dev_forecasts_looked_at_twice`; `intervals_rearranged`; `price_baselines`; the hindsight label |
+| Every page | The data licences and attributions from `/v1/meta`. In the snapshot: what the snapshot holds, the window rule (§2.6), its export time and the API build it was recorded from |
+
+### 2.4 Code layout
+
+- `src/gridcast/dashboard/`:
+  - `source.py`: the data-source interface, `ApiSource`, `SnapshotSource`, and request recording;
+  - `asof.py`: the §2.1 rules as pure functions;
+  - `figures.py`: Plotly figure and table builders (pure: responses in, figures out);
+  - `pages/`: the four Streamlit pages;
+  - `settings.py`: API URL, snapshot location, merge gap.
+- `dashboard/streamlit_app.py` (the entry point, local and public), `dashboard/requirements.txt`, `dashboard/snapshot.json` (release URL, SHA-256, size, export time, API build).
+- The exporter and verifier live in `src/gridcast/showcase/` (they may read Postgres for the window rule; the dashboard package may not):
+  - `gridcast dashboard-windows`, which writes `docs/m6_snapshot_windows.md`;
+  - `gridcast dashboard-snapshot`;
+  - `gridcast dashboard-verify`;
+  - `gridcast report-m6`.
+
+### 2.5 Failure behaviour (V5)
+
+- **API unreachable:** a message naming the API URL. No traceback.
+- **API degraded (model files missing):** the stored views work. The explanation view shows the API's reason.
+- **404, 422 or 500 from a request:** the view shows the API's `detail` and keeps running.
+- **Snapshot:**
+  - a hash mismatch or failed download: the app refuses the file and says so;
+  - a request not in the snapshot: "not in the public snapshot".
+
+### 2.6 Snapshot windows (the rule, fixed now)
+
+A **window** for NEM day *D* is the 96 issue times from *D*−1 00:00 to *D* 23:30 NEM, so replay starts when the first forecasts of *D* (24-hour lead) are issued.
+
+A day is **eligible** in a split when every issue time of its window lies in that split and has all 288 leads stored.
+
+The day's **error** is the MAE of LightGBM C over the 13,824 stored (issue time, lead) pairs whose 5-minute target interval lies in *D*. It is computed from the published `forecasts` rows (runs 39 and 61) against `market_intervals.total_demand_mw`, the served actuals.
+
+Windows are chosen in this order. A candidate whose window shares an issue time with an earlier window is skipped for the next one in its own ranking.
+
+1. Development: the eligible day with the highest error.
+2. Holdout: the same.
+3. Development: the median day. Days are ranked by distance from the median error (lower median), ties to the earlier day.
+4. Holdout: the same.
+5. Development: the day of the largest severe v2 event's first interval. Events are ranked by most detectors, then longest (last − first interval), then earliest.
+6. Holdout: the same.
+7. The eligible day (either split) with the highest 5-minute price; ties to the earlier day.
+8. A seeded uniform draw from the remaining eligible days of both splits (`dashboard.snapshot.seed`).
+
+`gridcast dashboard-windows` applies the rule, writes the chosen days with their ranking inputs to `docs/m6_snapshot_windows.md`, and is committed before the first export.
+
+**Seen while planning:** the event ranking (inputs already published). It would put development event 1644 (13 Feb 2024 NEM, 5 detectors) and holdout event 2401 (8 Jul 2026 NEM, 4 detectors) first, if their days are eligible. The daily errors were not computed.
+
+## 3. Success criteria (pre-registered)
+
+**Judging sets:**
+- **S, every snapshot moment:** the 768 issue times of the 8 windows. Each view is judged in its default state at every moment, the explanation also at one seeded lead per moment, and every evolution target at each window's last moment (about 4,600 page runs). Every lead's explanation figure is also checked at every moment through the figure builder the page calls (221,184 builds, no page run).
+- **L, a seeded live sample:** 200 moments *t* drawn uniformly at minute resolution over the published range, against the Compose dashboard and API. Each view is judged in its default state, plus one seeded explanation lead and one seeded evolution target.
+
+**What is judged:** `AppTest` runs each page, and the element messages Streamlit would send to the browser are checked: chart specs, table data and text. Pixels are not judged.
+
+| Id | Criterion | Pass if |
+|---|---|---|
+| **V1** | Fidelity | In S and L, every value handed to a chart or table equals the field of the API response it comes from, exactly (float equality on the parsed JSON; times after the stated UTC → NEM conversion). No drawn value lacks a source field. Display rounding is allowed only in formatted text (labels, hovers), never in the data |
+| **V2** | Snapshot parity | Every recorded response, parsed, equals the live API's response to the same request exactly. The API is the clean image of the export's commit. Running S against the snapshot makes no request that the snapshot lacks |
+| **V3** | No hindsight | In S and L, every §2.1 rule holds. No forecast or evolution point issued after *t* is drawn. Actuals ending after *t*, and `retrospective` evidence items, appear only in the labelled hindsight layer. An event whose first interval is after *t* is absent. An open event shows only its start. The scorecard carries its hindsight label. Unit property tests cover random *t*, including off-grid minutes and split boundaries |
+| **V4** | Disclosures | In S and L, each view shows every §2.3 text that applies (exact text match), the split label wherever a forecast is drawn, and the licences |
+| **V5** | Failure behaviour | Against an unreachable API (a closed port), the API restarted without model files, and requests answered 404/422/500: no page shows a traceback or an exception's text. The stored views still render when degraded, the explanation view shows the API's reason, and the app keeps running. For the snapshot: a tampered file (wrong hash) is refused |
+
+### 3.1 Reporting rules
+
+- `gridcast dashboard-verify` judges V1–V5. It refuses unless the API image and the checkout are the same commit and clean (M5's rule). Results are stored under `<data root>/dashboard/`. `gridcast report-m6` writes `reports/m6_dashboard.md` from them. Both commands are committed before the first verification run.
+- **Every verification run is kept,** and the report shows the first run's verdicts. Later runs are shown beside the change that preceded each one (a software check, as in M5).
+- **Reported only:**
+  - page run times (p50/p95 per view, from `AppTest`, live and snapshot) and API request times per view;
+  - the snapshot's size and request count;
+  - the public app's start time, if measured after the user deploys it.
+- The README's numbers come only from `reports/m6_dashboard.md` and the earlier reports.
+
+### 3.2 What the criteria do not cover
+
+- **Accuracy.** Nothing is re-scored.
+- **Pixels and browsers.** A rendering bug in the Plotly front end would not be caught. The screenshots in step 6 are checked by eye.
+- **Load and concurrency,** and accessibility beyond a colour-blind-safe palette and text labels on every mark.
+- **The public deployment itself.** Community Cloud's build is the user's action. A smoke check of the deployed app (the hash it loaded) is reported only.
+
+### 3.3 Disclosures written now
+
+- Every M5 disclosure carries over (§2.3).
+- **The windows are chosen by a rule, not by eye,** and include each split's worst-forecast day. The event ranking was seen while planning (§2.6).
+- **The snapshot is a recording,** not a service: no recompute, 8 windows only.
+- **Seen during planning:** the response sizes and times and the coverage counts in §1. No dashboard result existed.
+
+## 4. Steps (vertical slices; one branch, one commit per logical step)
+
+0. **Plan** (this file, `m6_handoff.md`), and a top note in `m5_handoff.md` that M5 is merged.
+1. **Data layer and replay rules:** `source.py` (both sources, recording), `asof.py`, `settings.py`; the `dashboard` dependency group (Streamlit, Plotly) and `dashboard/requirements.txt` with its drift test; the import-isolation test; property tests for §2.1. No pages yet.
+2. **The pages.** A question round first: layout, the default lead and target, the hindsight default, the colours.
+   - `figures.py` and the four pages, with the §2.3 disclosures and §2.5 behaviour;
+   - `AppTest` tests on a fake source, covering V1, V3, V4 and V5's checks on synthetic responses;
+   - a first measurement of page run times, to estimate step 5's duration. If S's judging would take over 2 hours, re-ask.
+3. **Local service:** the Compose `dashboard` service and `make dashboard-up` / `dashboard-down`, plus a smoke check against the running API (informal).
+4. **Snapshot.**
+   - **4a (code):** `gridcast dashboard-windows`, then `docs/m6_snapshot_windows.md` committed. `gridcast dashboard-snapshot`, `SnapshotSource`'s download and hash check, and `dashboard/snapshot.json`.
+   - **4b (run):** the export (written to `<data root>/dashboard/`), its size, and its SHA-256 recorded in `dashboard/snapshot.json`.
+5. **Verification.** Committed before any run: `gridcast dashboard-verify`, `gridcast report-m6` and their tests. Then one run and `reports/m6_dashboard.md`. A failure is reported as found; any fix and rerun is disclosed.
+6. **README and publishing.** A question round first (screenshots: how they are made; what the README says about the public app).
+   - The README's dashboard section, written from `reports/m6_dashboard.md`.
+   - The outcome in this plan and the handoff.
+   - Then, only when the user asks: push, the PR and merge; the release with the snapshot; the Community Cloud deployment (the user's login).
+
+## 5. New dependencies and compute
+
+- **Runtime (dashboard group only):** `streamlit`, `plotly`. httpx is already a dependency.
+- **Compute:**
+  - export: about 3–6 min (768 issue times at about 0.25–0.45 s each, mostly explain, from the measured response times; the 1,127 event details took 1.7 s);
+  - V2's recheck: about the same;
+  - V1/V3/V4 on S: about 4,600 page runs and 221,184 figure builds, timed in step 2.
+- **Disk:** about 126 MB per snapshot under `<data root>/dashboard/`. The dashboard image is expected to be a few hundred MB (measured in step 3).
+
+## 6. Risks
+
+- **Community Cloud specifics** are documented but unverified here and may change:
+  - it reads the dependency file next to the entry point first;
+  - Python 3.12 is selectable;
+  - about 2.7 GB of memory (a forum figure);
+  - apps sleep after 12 h without traffic, and a cold start also downloads the ~126 MB snapshot (unmeasured).
+  The fallback is installing the whole project from `uv.lock`, which is slower.
+- **Chart access in `AppTest`** goes through the element's proto (`proto.figure.spec`), which a Streamlit forum describes, not the documented API. Streamlit is pinned, and the tests fail loudly if the spec moves.
+- **Streamlit reruns the page script** on every interaction. Responses are cached per request (they are immutable), so an issue time's explanation is fetched once.
+- **Licences:**
+  - the snapshot redistributes AEMO-derived values (with attribution) and Open-Meteo-derived feature values (CC BY 4.0, non-commercial free tier). Every page shows the attributions;
+  - a commercial use would need Open-Meteo's terms rechecked.
+- **The SSD** must be mounted for the export and for live explanations. The stored views don't need it.
+
+## 7. Out of scope for M6
+
+- Authentication, rate limiting and a public API. Nothing but the snapshot app is public.
+- Live data, forecasts after the holdout, and monitoring (M7).
+- A price model, price intervals, C⁺, and anomaly v1.
+- Changes to the API or to any scored output.
+- Regions other than Victoria.
