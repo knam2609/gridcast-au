@@ -197,6 +197,11 @@ Windows are chosen in this order. A candidate whose window shares an issue time 
      - **`tzdata`** is in the `dashboard` group: uv's export pinned it for Windows only, and the Linux app needs Australia/Melbourne.
      - **The `dashboard` group is a default uv group,** so `uv sync` installs it locally. The Dockerfile now syncs with `--no-default-groups` (was `--no-dev`): the API's dependency export is identical before and after.
 2. **The pages.** A question round first: layout, the default lead and target, the hindsight default, the colours.
+   - **Question round (2026-11-28):** the user chose every recommendation:
+     - **Layout:** a multipage app (`st.navigation`, four pages) with a shared sidebar: the moment *t* (NEM date and time, ±30 min, ±1 day), the hindsight switch and the licences. Each page makes only its own requests.
+     - **Defaults:** the explanation opens on the lead of the shown forecast's own highest point forecast (known at *t*; ties to the earlier lead). The evolution opens on the next half-hour target, issue time + 30 min, which has the most forecasts issued by *t* (48).
+     - **Hindsight is on by default,** styled and named apart (e.g. grey dashed "Actual (after *t*, hindsight)"). The default state then holds both layers, so V1, V3 and V4 judge both without extra page runs. The judging sets of §3 are unchanged.
+     - **Colours:** the validated reference palette of the dataviz guidance, light and dark, checked by its validator in this step. The forecast is blue, with its 50/80/95% bands as three steps of one blue ramp. Actuals are in the text ink; hindsight is grey and dashed. The price baselines are blue and orange. The anomaly tiers use the status colours (notable amber, severe red), always with a label.
    - `figures.py` and the four pages, with the §2.3 disclosures and §2.5 behaviour;
    - `AppTest` tests on a fake source, covering V1, V3, V4 and V5's checks on synthetic responses;
    - a first measurement of page run times, to estimate step 5's duration. If S's judging would take over 2 hours, re-ask.
