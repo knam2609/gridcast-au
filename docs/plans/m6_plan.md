@@ -188,6 +188,14 @@ Windows are chosen in this order. A candidate whose window shares an issue time 
 
 0. **Plan** (this file, `m6_handoff.md`), and a top note in `m5_handoff.md` that M5 is merged.
 1. **Data layer and replay rules:** `source.py` (both sources, recording), `asof.py`, `settings.py`; the `dashboard` dependency group (Streamlit, Plotly) and `dashboard/requirements.txt` with its drift test; the import-isolation test; property tests for §2.1. No pages yet.
+   - **Outcome (2026-11-28):** code `2310b86`; see the handoff. 696 unit tests pass (81 new). Decided while building (for the user's review):
+     - **Snapshot format:** a zip archive with a manifest and one deflated member per request, holding the API's bytes as sent. Members are read on demand, so the ~1 GB of raw JSON is never parsed at once (Community Cloud has about 2.7 GB). The bytes are reproducible. A reply of 500 or above is refused at export, and the cache keeps only replies below 500.
+     - **Open events and filters:** an open event is listed whatever the tier, category and detector filters are, because its attributes are not known at *t*.
+     - **`unavailable` evidence notes** go in the known layer: they state what the archive lacks, not a value. An item that is neither labelled nor unavailable is refused, never guessed.
+     - **The moment range** is the first issue time to the last issue time + 29 min, at minute resolution.
+     - **Defaults:** the source defaults to the snapshot (the public app needs no configuration); Compose and Make will set `api`. The API URL defaults to `http://127.0.0.1:8000`.
+     - **`tzdata`** is in the `dashboard` group: uv's export pinned it for Windows only, and the Linux app needs Australia/Melbourne.
+     - **The `dashboard` group is a default uv group,** so `uv sync` installs it locally. The Dockerfile now syncs with `--no-default-groups` (was `--no-dev`): the API's dependency export is identical before and after.
 2. **The pages.** A question round first: layout, the default lead and target, the hindsight default, the colours.
    - `figures.py` and the four pages, with the §2.3 disclosures and §2.5 behaviour;
    - `AppTest` tests on a fake source, covering V1, V3, V4 and V5's checks on synthetic responses;
