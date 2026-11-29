@@ -17,8 +17,13 @@ MODELS_DIR ?= $(DATA_ROOT)/models
 API_PORT ?= $(or $(shell sed -n 's/^GRIDCAST_API_PORT=//p' .env 2>/dev/null),8000)
 API_URL ?= http://127.0.0.1:$(API_PORT)
 IMAGE_FILES := Dockerfile .dockerignore pyproject.toml uv.lock README.md configs src
+# M6 step 3, the dashboard container: its port on this machine (GRIDCAST_DASHBOARD_PORT in .env,
+# else 8501). DASHBOARD_IMAGE_FILES are what its image copies, as IMAGE_FILES for the API.
+DASHBOARD_PORT ?= $(or $(shell sed -n 's/^GRIDCAST_DASHBOARD_PORT=//p' .env 2>/dev/null),8501)
+DASHBOARD_URL ?= http://127.0.0.1:$(DASHBOARD_PORT)
+DASHBOARD_IMAGE_FILES := dashboard/Dockerfile dashboard/Dockerfile.dockerignore dashboard/requirements.txt dashboard/streamlit_app.py src/gridcast/__init__.py src/gridcast/dashboard
 
-.PHONY: help setup lint format typecheck test test-integration test-host db-up db-down migrate ingest ingest-daily ingest-aemo ingest-aemo-poe ingest-generation weather calendar dq backtest backtest-ml evaluate-holdout weather-ablation report report-m2 report-aemo report-holdout intervals-conformal backtest-qr intervals-cqr intervals-halfhour intervals-freeze-check backtest-qr-holdout evaluate-holdout-intervals report-m3 report-m3-aemo report-m3-holdout anomaly-reference-events anomalies-smoke explain-smoke evidence-smoke anomalies-freeze-check anomalies-dev report-m4 anomalies-diagnose-v1 anomalies-reproduce evaluate-holdout-anomalies report-m4-holdout explain-dev explain-holdout report-m4-explain report-m4-explain-holdout publish publish-check api api-schema api-up api-down api-smoke api-verify report-m5 dashboard-requirements catalogue feature-audit pipeline
+.PHONY: help setup lint format typecheck test test-integration test-host db-up db-down migrate ingest ingest-daily ingest-aemo ingest-aemo-poe ingest-generation weather calendar dq backtest backtest-ml evaluate-holdout weather-ablation report report-m2 report-aemo report-holdout intervals-conformal backtest-qr intervals-cqr intervals-halfhour intervals-freeze-check backtest-qr-holdout evaluate-holdout-intervals report-m3 report-m3-aemo report-m3-holdout anomaly-reference-events anomalies-smoke explain-smoke evidence-smoke anomalies-freeze-check anomalies-dev report-m4 anomalies-diagnose-v1 anomalies-reproduce evaluate-holdout-anomalies report-m4-holdout explain-dev explain-holdout report-m4-explain report-m4-explain-holdout publish publish-check api api-schema api-up api-down api-smoke api-verify report-m5 dashboard-requirements dashboard-up dashboard-down dashboard-smoke catalogue feature-audit pipeline
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -50,8 +55,8 @@ test-host: ## Read-only checks on the main database and the stored models (needs
 db-up: ## Start PostgreSQL and wait until healthy
 	docker compose up -d --wait db
 
-db-down: ## Stop PostgreSQL and the API container (data volume is kept)
-	docker compose --profile api down
+db-down: ## Stop PostgreSQL, the API and the dashboard containers (data volume is kept)
+	docker compose --profile api --profile dashboard down
 
 migrate: ## Apply database migrations
 	$(UV) run alembic upgrade head
@@ -218,6 +223,23 @@ report-m5: ## M5 step 5: write reports/m5_api.md from every stored verification 
 
 dashboard-requirements: ## M6: pin dashboard/requirements.txt (the public app's dependencies) from uv.lock; a unit test checks it
 	$(UV) export --frozen --only-group dashboard --no-hashes > dashboard/requirements.txt
+
+dashboard-up: api-up ## M6: start the API (make api-up), then build and start the dashboard container on 127.0.0.1, port GRIDCAST_DASHBOARD_PORT (records the commit); waits for Streamlit's health
+	@sha=$$(git rev-parse HEAD) && \
+	if [ -n "$$(git status --porcelain --untracked-files=all -- $(DASHBOARD_IMAGE_FILES))" ]; then dirty=true; else dirty=false; fi && \
+	echo "Dashboard image at $$sha (dirty: $$dirty)" && \
+	GRIDCAST_BUILD_GIT_SHA=$$sha GRIDCAST_BUILD_DIRTY=$$dirty GRIDCAST_DASHBOARD_PORT=$(DASHBOARD_PORT) \
+		docker compose up -d --build --wait dashboard
+	@echo "Dashboard: $(DASHBOARD_URL)"
+
+dashboard-down: ## M6: stop and remove the dashboard container (the API and PostgreSQL keep running)
+	docker compose rm --stop --force dashboard
+
+dashboard-smoke: ## M6 step 3: Streamlit's health, then every page drawn inside the container against the API (informal, not V1-V5), and the containers' memory
+	@curl -fsS --max-time 5 $(DASHBOARD_URL)/_stcore/health && echo " (Streamlit at $(DASHBOARD_URL))"
+	@echo "checkout $$(git rev-parse HEAD); $$(docker inspect -f 'dashboard image {{index .Config.Labels "org.opencontainers.image.revision"}} (dirty: {{index .Config.Labels "org.gridcast.dirty"}})' gridcast-dashboard)"
+	docker exec -w /app/src gridcast-dashboard python -m gridcast.dashboard.smoke
+	@docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' gridcast-dashboard gridcast-api gridcast-db
 
 catalogue: ## Regenerate docs/feature_catalogue.md from the feature catalogue in code
 	$(UV) run gridcast feature-catalogue
