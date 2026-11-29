@@ -211,6 +211,13 @@ Windows are chosen in this order. A candidate whose window shares an issue time 
      - **The checks are code now:** `src/gridcast/showcase/checks.py` judges V1 (charts), V3 and V4 from what `AppTest` exposes. Each table sits in a container keyed `table-<name>`, because Streamlit drops a read-only table's own key. **Open for step 5:** V1 for tables. Only specific unit tests check table values so far.
      - **Timing (informal, the live API, one window of 12 moments):** the four views of one moment took 0.62 s including judging, with the explanation request about 0.37 s of it. Every lead's explanation figure with its fidelity check took 3.3 ms. S would take about 25 min: about 8 min for the default states, 2 min for the extra runs and 12 min for the 221,184 builds. That is under the 2-hour threshold, so no re-ask.
 3. **Local service:** the Compose `dashboard` service and `make dashboard-up` / `dashboard-down`, plus a smoke check against the running API (informal).
+   - **Outcome (2026-11-29):** code `5cac84c`; see the handoff. 779 unit tests pass (11 new). Decided while building (for the user's review):
+     - **The image installs what the public app installs.** `dashboard/Dockerfile` installs `dashboard/requirements.txt` only, and copies only the dashboard package and its entry point (`dashboard/Dockerfile.dockerignore` lets in nothing else). There is no `PYTHONPATH`, so the server finds the package through `streamlit_app.py`'s own path, as the public app will. The image runs as a non-root user, headless, sends no usage statistics, and shows the viewer's toolbar (no "Deploy" button).
+     - **`make dashboard-up` starts the API first** (`make api-up`, which rebuilds the API image at HEAD when its files have changed), then the dashboard. The service has no Compose `depends_on`, so Compose never builds the API without its commit. `make dashboard-down` removes only the dashboard. `make db-down` now stops all three containers.
+     - **The smoke check** is `make dashboard-smoke`. It checks Streamlit's health, then runs `gridcast.dashboard.smoke` inside the container. That draws the entry point, and each page at four moments from `/v1/meta`, with `AppTest`. A run fails if it raises, shows an error or draws no chart. Warnings are printed as notes. It judges no value.
+     - **Image size:** 948 MB as `docker images` lists it (209 MB compressed). That is more than §5's estimate of a few hundred MB. The venv is 520 MB, mostly pyarrow, pandas, plotly and numpy, which Streamlit and Plotly need. The API image is 2.06 GB (458 MB compressed).
+     - **Smoke (informal; the clean images of `5cac84c`):** 17 of 17 page runs ok. A check in Chrome of the four pages, the API stopped and the API restarted is in the handoff.
+     - **Seen, for the user's review:** the live app opens at the last issue time, a step 2 choice. No price baseline is published there: they end at 2026-09-29 14:00 UTC, a day before the last demand issue time. So the forecast explorer opens with a warning in place of the price chart.
 4. **Snapshot.**
    - **4a (code):** `gridcast dashboard-windows`, then `docs/m6_snapshot_windows.md` committed. `gridcast dashboard-snapshot`, `SnapshotSource`'s download and hash check, and `dashboard/snapshot.json`.
    - **4b (run):** the export (written to `<data root>/dashboard/`), its size, and its SHA-256 recorded in `dashboard/snapshot.json`.
@@ -227,7 +234,7 @@ Windows are chosen in this order. A candidate whose window shares an issue time 
   - export: about 3–6 min (768 issue times at about 0.25–0.45 s each, mostly explain, from the measured response times; the 1,127 event details took 1.7 s);
   - V2's recheck: about the same;
   - V1/V3/V4 on S: about 4,600 page runs and 221,184 figure builds, timed in step 2.
-- **Disk:** about 126 MB per snapshot under `<data root>/dashboard/`. The dashboard image is expected to be a few hundred MB (measured in step 3).
+- **Disk:** about 126 MB per snapshot under `<data root>/dashboard/`. The dashboard image was expected to be a few hundred MB. Measured in step 3, it is 948 MB as `docker images` lists it (209 MB compressed).
 
 ## 6. Risks
 

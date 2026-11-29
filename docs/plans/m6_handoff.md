@@ -2,6 +2,34 @@
 
 Read this, then [`m6_plan.md`](m6_plan.md). For the M5 history, see [`m5_handoff.md`](m5_handoff.md) and [`m5_plan.md`](m5_plan.md).
 
+> **Update, 2026-11-29 (step 3 done):** the local service, code `5cac84c` (local, not pushed; on `m6-dashboard`).
+> - **What exists:**
+>   - a `dashboard` Compose service: profile `dashboard`, on 127.0.0.1 at `GRIDCAST_DASHBOARD_PORT` (default 8501), built from `dashboard/Dockerfile`, reading the API at `http://api:8000`;
+>   - `make dashboard-up` (starts the API first with `make api-up`), `make dashboard-down` and `make dashboard-smoke`;
+>   - `src/gridcast/dashboard/smoke.py`.
+> - **Run it:** `make dashboard-up`, then open http://127.0.0.1:8501. A moment can be linked, e.g. `/?t=2025-09-30T03:47:00Z`.
+> - **Tests:** 11 new. They cover the image's install and build context, the dirty flag, the Streamlit settings, the service and Make targets, and the smoke on the synthetic API (a degraded explanation, a page that raises). 779 unit tests, ruff and mypy pass.
+> - **Smoke against the clean images of `5cac84c`** (informal):
+>   - 17 of 17 page runs ok inside the container, over the Compose network. The API's `/health` was ok, build `5cac84c`, not dirty.
+>   - The explanation page took 0.26–0.63 s; the other pages took 0.05–0.10 s. The entry point, the first run, took 0.39 s.
+>   - Memory after the smoke: dashboard 70 MiB, API 787 MiB, PostgreSQL 163 MiB. The same reading on the uncommitted trial image gave the dashboard 134 MiB; the difference was not looked into.
+> - **In Chrome** (the extension, against the container's Streamlit server):
+>   - The four pages render, with no console errors.
+>   - With the API container stopped, the app shows "The API at http://api:8000 did not answer (could not connect)." and no traceback.
+>   - Once the API was started again, the next page load rendered, without restarting the dashboard.
+> - **Caught while building:**
+>   - The smoke first failed a degraded explanation only for "drew no chart", because the page gives the API's reason as a warning. Warnings are now printed as notes.
+>   - The trial image showed Streamlit's "Deploy" button. The toolbar is now the viewer's.
+> - **For the user's review** (plan §4, step 3):
+>   - The image installs only `dashboard/requirements.txt` and copies only the dashboard package, as the public app will.
+>   - `make dashboard-up` also rebuilds and restarts the API when its files have changed.
+>   - The image is 948 MB as `docker images` lists it (209 MB compressed), not the few hundred MB the plan expected.
+>   - The live app opens at the last issue time, where no price baseline is published: they end at 2026-09-29 14:00 UTC, a day earlier. So the first page opens with a warning in place of the price chart. One option is to open at the last issue time where every product is published.
+>   - Cosmetic: in the "did not answer" message, the API URL is drawn as a link, which a browser on the host cannot open.
+> - **Next: step 4** (the snapshot):
+>   - 4a: `gridcast dashboard-windows`, then `docs/m6_snapshot_windows.md` committed before any export; `gridcast dashboard-snapshot`; `SnapshotSource`'s download and hash check; `dashboard/snapshot.json`.
+>   - 4b: the export. V2 needs the API to be the clean image of the export's commit, so run `make api-up` at that commit.
+
 > **Update, 2026-11-28 (step 2 done):** the pages, code `ea591f3` (local, not pushed; on `m6-dashboard`). The question round is recorded in `fdf72f7`; the user chose every recommendation.
 > - **What exists:** `dashboard/streamlit_app.py` (entry point), `src/gridcast/dashboard/app.py` (sidebar, navigation, V5 guard, `run_page` for `AppTest`), `figures.py` (pure builders; each trace's `meta` names its source and layer), `pages/` (the four views), `palette.py`, `text.py`. `src/gridcast/showcase/checks.py` holds the V1/V3/V4 checks that step 5 reuses.
 > - **Run it:** `GRIDCAST_DASHBOARD_SOURCE=api GRIDCAST_DASHBOARD_API_URL=http://127.0.0.1:8001 uv run streamlit run dashboard/streamlit_app.py` (Compose comes in step 3).
