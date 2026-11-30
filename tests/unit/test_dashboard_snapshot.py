@@ -164,7 +164,12 @@ def test_it_opens_on_the_opening_window_at_midnight(exported: Any) -> None:
     assert at.session_state["w_window"] == 1  # rule 4, in rule order: 2, 4, 5
     assert at.session_state["t"] == from_nem(dt.date(2026, 3, 14))
     assert at.selectbox(key="w_window").options == [
-        w.title for w in sorted(WINDOWS, key=lambda w: w.rule)
+        "20 Jan 2026 · holdout highest error",
+        "14 Mar 2026 · holdout median day",
+        "13 Feb 2024 · dev largest event",
+    ]
+    assert "Window 4 of 3: Holdout · median-error day · Sat 14 Mar 2026." in [
+        c.value for c in at.sidebar.caption
     ]
 
 
@@ -183,7 +188,7 @@ def test_a_link_outside_the_windows_is_noted_and_opens_the_opening_window(export
 
 def test_choosing_a_window_moves_t_to_its_midnight(exported: Any) -> None:
     at, _ = _open(exported[0], text.FORECAST)
-    at.selectbox(key="w_window").set_value(WINDOWS[2].title).run()
+    at.selectbox(key="w_window").set_value(WINDOWS[2].option).run()
     assert at.session_state["t"] == from_nem(dt.date(2024, 2, 13))
     assert not at.exception and not _not_in_snapshot(at)
 

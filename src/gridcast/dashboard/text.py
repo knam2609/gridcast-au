@@ -133,10 +133,12 @@ def snapshot_note(info: Mapping[str, Any]) -> str:
     """What the public snapshot holds, the rule of its windows, when and from which API
     build it was recorded (m6_plan.md §2.3, every page), from the snapshot's ``info``."""
     build = info["api"]["build"]
+    exported = parse_utc(str(info["exported_at"])).strftime("%-d %b %Y %H:%M UTC")
     return (
         f"Public snapshot: {len(info['windows'])} two-day windows, picked by a fixed rule "
         f"({WINDOWS_DOC}) that includes each split's worst-forecast day, with every response "
-        f"their moments need, and all {info['events']} v2 anomaly events. Recorded from the "
-        f"API at commit {str(build['git_sha'])[:12]} on {info['exported_at']} "
-        f"({info['requests']} responses). A recording, not a service: nothing is recomputed."
+        f"their moments need, and all {int(info['events']):,} v2 anomaly events. Recorded from "
+        f"the API at commit {str(build['git_sha'])[:12]} on {exported} "
+        f"({int(info['requests']):,} responses). A recording, not a service: nothing is "
+        "recomputed."
     )

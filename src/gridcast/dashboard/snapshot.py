@@ -45,6 +45,13 @@ from gridcast.dashboard.source import (
 from gridcast.dashboard.text import SPLIT_NAMES
 from gridcast.dashboard.times import DAY, from_nem
 
+SHORT_SPLITS = {"dev": "dev", "holdout": "holdout"}
+SHORT_LABELS = {
+    "highest-error day": "highest error",
+    "median-error day": "median day",
+    "largest severe event": "largest event",
+    "highest-price day": "highest price",
+}
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 CHUNK = 1 << 20
 
@@ -92,6 +99,13 @@ class Window:
     def overlaps(self, other: Window) -> bool:
         """Whether the two windows share an issue time (their days are at most a day apart)."""
         return abs((self.day - other.day).days) <= 1
+
+    @property
+    def option(self) -> str:
+        """The picker's short text, date first (the sidebar is narrow), e.g. '11 Apr 2026 ·
+        holdout median day'."""
+        what = SHORT_LABELS.get(self.label, self.label)
+        return f"{self.day:%-d %b %Y} · {SHORT_SPLITS[self.split]} {what}"
 
     @property
     def title(self) -> str:

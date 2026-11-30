@@ -197,11 +197,13 @@ def _sidebar(
         sb.selectbox(
             "Snapshot window",
             list(range(len(replay.windows))),
-            format_func=lambda i: replay.windows[i].title,
+            format_func=lambda i: replay.windows[i].option,
             key="w_window",
             on_change=_to_window,
             args=(replay,),
         )
+        chosen = replay.windows[st.session_state["w_window"]]
+        sb.caption(f"Window {chosen.rule} of {len(replay.windows)}: {chosen.title}.")
     sb.markdown("**As of t (NEM time, UTC+10)**")
     sb.date_input(
         "Date (NEM)",
