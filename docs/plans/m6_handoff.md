@@ -2,6 +2,26 @@
 
 Read this, then [`m6_plan.md`](m6_plan.md). For the M5 history, see [`m5_handoff.md`](m5_handoff.md) and [`m5_plan.md`](m5_plan.md).
 
+> **Update, 2026-12-01 (step 4 done):** the public snapshot (local, not pushed; on `m6-dashboard`). Question round `cdc6afd` (the user chose every recommendation: a window picker; the public app opens on window 4 at 00:00 NEM; the live app opens where every product is published). Code `290129a` + `25f63f5`, windows `1136a82`, record `7498d05`, picker fix `22b3a20`.
+> - **What exists:**
+>   - `gridcast dashboard-windows` / `make dashboard-windows` (`src/gridcast/showcase/windows.py`) → `docs/m6_snapshot_windows.md`, each ranking with its candidates;
+>   - `gridcast dashboard-snapshot` / `make dashboard-snapshot` (`showcase/snapshot.py`) → `<data root>/dashboard/gridcast-snapshot-<sha12>.zip` and `dashboard/snapshot.json`;
+>   - `src/gridcast/dashboard/snapshot.py`: `Window`, `issue_requests` (what a moment can ask for), the committed record, the download kept under its hash, and the hash check;
+>   - in the app: the window picker, the snapshot's note on every page (checked by V4), and the live opening moment;
+>   - config section `dashboard.snapshot` (seed 606, opening rule 4, release tag `m6-snapshot`).
+> - **The windows:** 16 Dec 2024 and 9 Aug 2026 (worst days), 3 Jul 2024 and 11 Apr 2026 (median days), 13 Feb 2024 and 8 Jul 2026 (events 1644, 2401), 5 Aug 2024 (highest price) and 19 Oct 2025 (seeded draw). Details and rankings in the doc and plan §4.
+> - **The snapshot:** `gridcast-snapshot-dd0fa727a888.zip`, 134.6 MB, 4,611 responses (all 200), exported in 4.1 min from the clean API image of `1136a82`. SHA-256 `dd0fa727a88873513c8f073914234e8e4eba81c192f1c5f7a857722ba8d196c1`.
+> - **Run it from the file:** `GRIDCAST_DASHBOARD_SOURCE=snapshot GRIDCAST_DASHBOARD_SNAPSHOT=<data root>/dashboard/gridcast-snapshot-dd0fa727a888.zip uv run streamlit run dashboard/streamlit_app.py`. Without `GRIDCAST_DASHBOARD_SNAPSHOT` it downloads the release URL, which 404s until the release is published.
+> - **Tests:** 56 new (the rule on synthetic inputs, the preflight, the export, the app from a windowed snapshot at every kind of choice, the record, the download and tampering). 835 unit tests, ruff and mypy pass.
+> - **Informal checks:** 128 page runs from the real file, with no missing request and V1/V3/V4 passing; Chrome as in plan §4.
+> - **Corrected:** a window has 143 evolution targets, not the 96 in plan §1. The snapshot is 134.6 MB, not about 126 MB.
+> - **For the user's review:** the choices listed in plan §4, step 4 (how requests are enumerated, the export guard, rule details, the release names, the picker).
+> - **Open for step 5** (question round first):
+>   - **V2 and the API image.** V2 says the API is "the clean image of the export's commit", and `dashboard-verify` refuses unless the image is the checkout's HEAD. The API image copies all of `src` and `configs`, so it is a different image at every later commit. The export's commit is `1136a82`; `22b3a20` already changed dashboard code, and step 5 will commit the verifier. Options: (a) rebuild at step 5's HEAD and also require that no file the API serves from has changed since `1136a82`; (b) re-export at step 5's commit, so the image is that of the export and the verification.
+>   - **V1 for tables** (open since step 2).
+>   - **S on the windows:** the 768 issue times are the windows' moments; the explanation's seeded lead and every evolution target at each window's last moment.
+> - **For step 6:** the image hides the "Deploy" button with `STREAMLIT_CLIENT_TOOLBAR_MODE=viewer`; Community Cloud reads `.streamlit/config.toml`, which does not exist yet. Publishing the `m6-snapshot` release with the file is the user's action, and so is deploying.
+
 > **Update, 2026-11-29 (step 3 done):** the local service, code `5cac84c` (local, not pushed; on `m6-dashboard`).
 > - **What exists:**
 >   - a `dashboard` Compose service: profile `dashboard`, on 127.0.0.1 at `GRIDCAST_DASHBOARD_PORT` (default 8501), built from `dashboard/Dockerfile`, reading the API at `http://api:8000`;
