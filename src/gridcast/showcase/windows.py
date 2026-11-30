@@ -227,10 +227,10 @@ def choose_windows(inputs: Inputs, seed: int) -> WindowsResult:
             assert split is not None
             m = medians[split]
             days = sorted(errors[split], key=lambda d: (abs(errors[split][d].mae - m), d))
-            ranked = [
-                (d, split, f"{_mw(errors[split][d].mae)} ({errors[split][d].mae - m:+,.1f})")
-                for d in days
-            ]
+            ranked = []
+            for d in days:
+                mae = errors[split][d].mae
+                ranked.append((d, split, f"{_mw(mae)} ({mae - m:+,.2f} MW from the median)"))
         elif kind == "event":
             assert split is not None
             events = sorted(
@@ -256,7 +256,7 @@ def choose_windows(inputs: Inputs, seed: int) -> WindowsResult:
             k = int(np.random.default_rng(seed).integers(len(pool)))
             day = pool[k]
             window = Window(rule, split_of[day], day, label)
-            value = f"draw {k + 1} of {len(pool)}"
+            value = f"draw {k + 1:,} of {len(pool):,}"
             taken = [Candidate(day, split_of[day], value, "taken")]
             choice = Choice(window, value, taken, len(pool))
             chosen.append(window)
