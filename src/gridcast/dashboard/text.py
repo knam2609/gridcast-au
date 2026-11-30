@@ -124,3 +124,19 @@ def lead_label(lead: Mapping[str, Any]) -> str:
         p for p in (f"{hours} h" if hours else "", f"{minutes} min" if minutes else "") if p
     )
     return f"lead {lead['lead']} · {ahead} ahead · target {nem_text(parse_utc(lead['target_end']))}"
+
+
+WINDOWS_DOC = "docs/m6_snapshot_windows.md"
+
+
+def snapshot_note(info: Mapping[str, Any]) -> str:
+    """What the public snapshot holds, the rule of its windows, when and from which API
+    build it was recorded (m6_plan.md §2.3, every page), from the snapshot's ``info``."""
+    build = info["api"]["build"]
+    return (
+        f"Public snapshot: {len(info['windows'])} two-day windows, picked by a fixed rule "
+        f"({WINDOWS_DOC}) that includes each split's worst-forecast day, with every response "
+        f"their moments need, and all {info['events']} v2 anomaly events. Recorded from the "
+        f"API at commit {str(build['git_sha'])[:12]} on {info['exported_at']} "
+        f"({info['requests']} responses). A recording, not a service: nothing is recomputed."
+    )

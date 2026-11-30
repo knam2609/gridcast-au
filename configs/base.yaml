@@ -380,6 +380,19 @@ serving:
     repeats: 3                  # per endpoint and issue time; the first request is cold
   output_dir: serving           # under the data root (api-verify results)
 
+dashboard:
+  # Milestone 6 (docs/plans/m6_plan.md): the public snapshot. Outside every frozen hash.
+  snapshot:
+    seed: 606                     # rule 8's seeded draw (§2.6), fixed before the rule was first applied
+    opening_rule: 4               # the public app opens on this window at 00:00 NEM of its day
+                                  # (the holdout median-error day; question round 2026-12-01)
+    windows_doc: docs/m6_snapshot_windows.md  # `gridcast dashboard-windows`; committed before any export
+    output_dir: dashboard         # under the data root: the exported snapshot files
+    record: dashboard/snapshot.json  # committed: the release asset's URL, size and SHA-256
+    release_repo: knam2609/gridcast-au
+    release_tag: m6-snapshot      # the GitHub Release the user publishes (asset gridcast-snapshot-<sha256[:12]>.zip)
+    timeout_s: 120                # per request during the export
+
 aemo:
   # AEMO's own demand forecasts: every run of 30-minute pre-dispatch and 5-minute
   # pre-dispatch (MMSDM "all runs" archives, ~50 MB a month each, cached under raw/).

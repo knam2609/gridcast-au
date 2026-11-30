@@ -3,12 +3,10 @@ bands and the actuals, then the price baselines of the same issue time."""
 
 from __future__ import annotations
 
-import datetime as dt
-
 import streamlit as st
 
 from gridcast.dashboard import figures, text
-from gridcast.dashboard.asof import issue_time_at
+from gridcast.dashboard.asof import forecast_span, issue_time_at
 from gridcast.dashboard.pages.common import (
     Context,
     chart,
@@ -18,12 +16,10 @@ from gridcast.dashboard.pages.common import (
 )
 from gridcast.dashboard.source import ApiError, demand_request, price_request
 
-LOOKBACK = dt.timedelta(hours=6)  # actuals drawn before the issue time, for context
-
 
 def render(ctx: Context) -> None:
     issue = issue_time_at(ctx.t, ctx.grid)
-    lo, hi = issue - LOOKBACK, issue + ctx.grid.horizon
+    lo, hi = forecast_span(issue, ctx.grid)
     actuals = chart_actuals(ctx, lo, hi)
     for problem in actuals.problems:
         st.warning(problem)

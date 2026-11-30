@@ -107,6 +107,24 @@ def step_days(t: dt.datetime, n: int, grid: Grid) -> dt.datetime:
     return grid.clamp(t + n * DAY)
 
 
+FORECAST_LOOKBACK = dt.timedelta(hours=6)  # actuals drawn before the issue time, for context
+
+
+def forecast_span(issue_time: dt.datetime, grid: Grid) -> tuple[dt.datetime, dt.datetime]:
+    """``(lo, hi)`` of the forecast explorer's chart for one issue time: from 6 h before it to
+    its last target. Its actuals are fetched by the NEM days :func:`actual_days` gives."""
+    return issue_time - FORECAST_LOOKBACK, issue_time + grid.horizon
+
+
+def opening_issue(meta: Mapping[str, Any], grid: Grid) -> dt.datetime:
+    """Where the live app opens: the last issue time at which every served product is
+    published (the price baselines end before the demand forecasts), in the grid."""
+    lasts = [
+        max(parse_utc(s["last_issue"]) for s in product["splits"]) for product in meta["products"]
+    ]
+    return floor_to(grid.clamp(min(lasts)), grid.issue_every)
+
+
 def targets_of(issue_time: dt.datetime, grid: Grid) -> list[dt.datetime]:
     """The half-hourly targets of one forecast: issue time + 30 min, …, + 24 h (48), which
     the evolution view offers (m6_plan.md §1)."""

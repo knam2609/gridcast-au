@@ -10,8 +10,8 @@ import streamlit as st
 from gridcast.dashboard import figures, text
 from gridcast.dashboard.asof import actual_is_known, issue_time_at, known_evolution, targets_of
 from gridcast.dashboard.pages.common import Context, chart, show_disclosures, table
-from gridcast.dashboard.source import ApiError, actuals_request, evolution_request
-from gridcast.dashboard.times import iso_utc, nem_date, parse_utc
+from gridcast.dashboard.source import ApiError, evolution_request, target_actuals_request
+from gridcast.dashboard.times import iso_utc, parse_utc
 
 
 def render(ctx: Context) -> None:
@@ -58,7 +58,7 @@ def render(ctx: Context) -> None:
 
 def _actual(ctx: Context, target: dt.datetime) -> tuple[dict | None, str | None]:
     """The actual interval ending at the target, from its NEM day's actuals (or none)."""
-    request = actuals_request(nem_date(target - ctx.grid.step))
+    request = target_actuals_request(target, ctx.grid.step)
     try:
         body = ctx.archive.get(request)
     except ApiError as exc:

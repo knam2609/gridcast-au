@@ -288,7 +288,19 @@ class SyntheticApi:
                 "product": "price_persistence",
                 "label": "Price persistence (synthetic)",
                 "unit": "AUD/MWh",
-                "splits": [{"split": "dev", "metrics": {**metrics, "n": 7}}],
+                "splits": [
+                    {
+                        "split": "dev",
+                        "first_issue": iso_utc(FIRST_ISSUE),
+                        "last_issue": iso_utc(HOLDOUT_START - HALF_HOUR),
+                        "metrics": {**metrics, "n": 7},
+                    },
+                    {
+                        "split": "holdout",
+                        "first_issue": iso_utc(HOLDOUT_START),
+                        "last_issue": iso_utc(PRICE_LAST),
+                    },
+                ],
             }
         )
         meta["disclosures"] = [

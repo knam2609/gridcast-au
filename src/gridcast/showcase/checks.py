@@ -9,7 +9,7 @@ bodies the page fetched. Three checks return their problems as text (none: pass)
   every data trace says where its values come from;
 * :func:`no_hindsight` (V3): the §2.1 rules hold for what is drawn and listed;
 * :func:`disclosures` (V4): the view's disclosure texts (exact), the split label wherever a
-  forecast is drawn, and the licences.
+  forecast is drawn, the licences, and in the public snapshot its own note.
 
 Pixels are not judged (§3.2). The checks share the dashboard's own rules only where the rule
 is the definition (the latest issue time at or before *t*, an event's state); the values
@@ -53,6 +53,7 @@ class PageRun:
     errors: list[str] = field(default_factory=list)
     exceptions: list[str] = field(default_factory=list)
     bodies: dict[str, Any] = field(default_factory=dict)  # request key → parsed 200 body
+    snapshot: Mapping[str, Any] | None = None  # the info of a windowed snapshot read from
 
     @property
     def meta(self) -> Mapping[str, Any]:
@@ -64,9 +65,15 @@ def _bodies(replies: Mapping[str, Reply]) -> dict[str, Any]:
 
 
 def collect(
-    at: Any, view: str, t: dt.datetime, hindsight: bool, replies: Mapping[str, Reply]
+    at: Any,
+    view: str,
+    t: dt.datetime,
+    hindsight: bool,
+    replies: Mapping[str, Reply],
+    snapshot: Mapping[str, Any] | None = None,
 ) -> PageRun:
-    """The run of ``at`` (an ``AppTest`` after ``run()``) with the replies its source gave."""
+    """The run of ``at`` (an ``AppTest`` after ``run()``) with the replies its source gave;
+    ``snapshot`` is the info of the windowed snapshot it read from, if any."""
 
     def texts(block: Any) -> list[str]:
         out: list[str] = []
@@ -74,7 +81,7 @@ def collect(
             out.extend(str(e.value) for e in getattr(block, kind))
         return out
 
-    run = PageRun(view=view, t=t, hindsight=hindsight, bodies=_bodies(replies))
+    run = PageRun(view=view, t=t, hindsight=hindsight, bodies=_bodies(replies), snapshot=snapshot)
     run.charts = [json.loads(c.proto.spec) for c in at.get("plotly_chart")]
     run.tables = _tables(at.main)
     run.texts = texts(at.main)
@@ -322,6 +329,8 @@ def disclosures(run: PageRun, grid: Grid) -> list[str]:
     for line in text.licences(run.meta):
         if line not in side:
             problems.append(f"missing licence: {line[:60]}…")
+    if run.snapshot is not None and text.snapshot_note(run.snapshot) not in side:
+        problems.append("missing the public snapshot's note")
     return problems
 
 

@@ -23,7 +23,7 @@ DASHBOARD_PORT ?= $(or $(shell sed -n 's/^GRIDCAST_DASHBOARD_PORT=//p' .env 2>/d
 DASHBOARD_URL ?= http://127.0.0.1:$(DASHBOARD_PORT)
 DASHBOARD_IMAGE_FILES := dashboard/Dockerfile dashboard/Dockerfile.dockerignore dashboard/requirements.txt dashboard/streamlit_app.py src/gridcast/__init__.py src/gridcast/dashboard
 
-.PHONY: help setup lint format typecheck test test-integration test-host db-up db-down migrate ingest ingest-daily ingest-aemo ingest-aemo-poe ingest-generation weather calendar dq backtest backtest-ml evaluate-holdout weather-ablation report report-m2 report-aemo report-holdout intervals-conformal backtest-qr intervals-cqr intervals-halfhour intervals-freeze-check backtest-qr-holdout evaluate-holdout-intervals report-m3 report-m3-aemo report-m3-holdout anomaly-reference-events anomalies-smoke explain-smoke evidence-smoke anomalies-freeze-check anomalies-dev report-m4 anomalies-diagnose-v1 anomalies-reproduce evaluate-holdout-anomalies report-m4-holdout explain-dev explain-holdout report-m4-explain report-m4-explain-holdout publish publish-check api api-schema api-up api-down api-smoke api-verify report-m5 dashboard-requirements dashboard-up dashboard-down dashboard-smoke catalogue feature-audit pipeline
+.PHONY: help setup lint format typecheck test test-integration test-host db-up db-down migrate ingest ingest-daily ingest-aemo ingest-aemo-poe ingest-generation weather calendar dq backtest backtest-ml evaluate-holdout weather-ablation report report-m2 report-aemo report-holdout intervals-conformal backtest-qr intervals-cqr intervals-halfhour intervals-freeze-check backtest-qr-holdout evaluate-holdout-intervals report-m3 report-m3-aemo report-m3-holdout anomaly-reference-events anomalies-smoke explain-smoke evidence-smoke anomalies-freeze-check anomalies-dev report-m4 anomalies-diagnose-v1 anomalies-reproduce evaluate-holdout-anomalies report-m4-holdout explain-dev explain-holdout report-m4-explain report-m4-explain-holdout publish publish-check api api-schema api-up api-down api-smoke api-verify report-m5 dashboard-requirements dashboard-up dashboard-down dashboard-smoke dashboard-windows dashboard-snapshot catalogue feature-audit pipeline
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -240,6 +240,12 @@ dashboard-smoke: ## M6 step 3: Streamlit's health, then every page drawn inside 
 	@echo "checkout $$(git rev-parse HEAD); $$(docker inspect -f 'dashboard image {{index .Config.Labels "org.opencontainers.image.revision"}} (dirty: {{index .Config.Labels "org.gridcast.dirty"}})' gridcast-dashboard)"
 	docker exec -w /app/src gridcast-dashboard python -m gridcast.dashboard.smoke
 	@docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' gridcast-dashboard gridcast-api gridcast-db
+
+dashboard-windows: ## M6 step 4: apply the snapshot's window rule to the database and write docs/m6_snapshot_windows.md (commit it before exporting)
+	$(UV) run gridcast dashboard-windows
+
+dashboard-snapshot: ## M6 step 4: record the public snapshot from the API container into <data root>/dashboard/ and write dashboard/snapshot.json (refused unless the image is HEAD and clean; make api-up first)
+	$(UV) run gridcast dashboard-snapshot --url $(API_URL)
 
 catalogue: ## Regenerate docs/feature_catalogue.md from the feature catalogue in code
 	$(UV) run gridcast feature-catalogue

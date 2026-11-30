@@ -44,7 +44,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
-from gridcast.dashboard.times import iso_utc, nem_day_window, parse_utc
+from gridcast.dashboard.times import iso_utc, nem_date, nem_day_window, parse_utc
 
 FORMAT = "gridcast-dashboard-snapshot"
 FORMAT_VERSION = 1
@@ -307,6 +307,19 @@ class CachingSource:
         return reply
 
 
+def snapshot_info(source: Source) -> Mapping[str, Any] | None:
+    """The ``info`` of the snapshot that ``source`` answers from, through any wrappers
+    (``inner``); ``None`` when it is not a snapshot."""
+    for _ in range(16):
+        if isinstance(source, SnapshotSource):
+            return source.info
+        inner = getattr(source, "inner", None)
+        if inner is None:
+            return None
+        source = inner
+    return None
+
+
 # --------------------------------------------------------------------------- snapshot files
 
 
@@ -386,6 +399,11 @@ def actuals_request(day: dt.date) -> Request:
     """The 288 intervals of one NEM day."""
     start, end = nem_day_window(day)
     return Request.of("/v1/actuals", start=start, end=end)
+
+
+def target_actuals_request(target_end: dt.datetime, step: dt.timedelta) -> Request:
+    """The NEM day of actuals holding the interval that ends at ``target_end``."""
+    return actuals_request(nem_date(target_end - step))
 
 
 def event_request(event_id: int) -> Request:

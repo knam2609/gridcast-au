@@ -1547,6 +1547,89 @@ def report_m5() -> None:
         engine.dispose()
 
 
+@app.command("dashboard-windows")
+def dashboard_windows() -> None:
+    """M6 step 4: apply the snapshot's window rule (m6_plan.md §2.6) to the database and write
+    docs/m6_snapshot_windows.md, which is committed before any export."""
+    from gridcast.api.catalogue import read_only_engine
+    from gridcast.config import get_settings
+    from gridcast.showcase.windows import compute, doc_path
+
+    cfg = load_config()
+    engine = read_only_engine(get_settings().database_url)
+    try:
+        result, doc = compute(engine, cfg)
+    finally:
+        engine.dispose()
+    path = doc_path(cfg)
+    path.write_text(doc, encoding="utf-8")
+    for c in result.choices:
+        typer.echo(f"{c.window.rule}. {c.window.title}: {c.value}")
+    typer.echo(f"wrote {path}")
+
+
+@app.command("dashboard-snapshot")
+def dashboard_snapshot(
+    url: Annotated[
+        str,
+        typer.Option(help="The running API container (make dashboard-snapshot passes its URL)"),
+    ] = "http://127.0.0.1:8000",
+) -> None:
+    """M6 step 4: record the public snapshot from the running API into <data root>/dashboard/
+    and write dashboard/snapshot.json. Refused (exit 2, nothing written) unless the API image
+    is the checkout's HEAD, both are clean, and the committed windows doc is the rule's."""
+    from gridcast.api.catalogue import read_only_engine
+    from gridcast.config import PROJECT_ROOT, get_settings
+    from gridcast.dashboard.source import ApiSource, Request, SourceError
+    from gridcast.provenance import git_sha
+    from gridcast.showcase.snapshot import ExportRefused, export, preflight
+    from gridcast.showcase.windows import compute, doc_path
+
+    cfg = load_config()
+    snap = cfg.dashboard.snapshot
+    engine = read_only_engine(get_settings().database_url)
+    try:
+        result, doc = compute(engine, cfg)
+    finally:
+        engine.dispose()
+    source = ApiSource(url, snap.timeout_s)
+    try:
+        health = source.fetch(Request.of("/health")).body
+    except SourceError as exc:
+        typer.echo(f"refused, nothing written: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    checkout = git_sha()
+    problems = preflight(health, checkout, doc_path(cfg), doc)
+    if problems:
+        typer.echo("refused, nothing written: " + "; ".join(problems), err=True)
+        raise typer.Exit(code=2)
+    assert checkout is not None
+    out_dir = cfg.data_path(snap.output_dir)
+    try:
+        res = export(
+            source,
+            health,
+            result.windows,
+            cfg,
+            out_dir,
+            PROJECT_ROOT / snap.record,
+            checkout,
+            progress=typer.echo,
+        )
+    except (SourceError, ValueError, ExportRefused) as exc:
+        typer.echo(f"export failed, no snapshot written: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        source.close()
+    typer.echo(
+        f"wrote {res.path} ({res.record.bytes / 1e6:.1f} MB, {res.requests} responses, "
+        f"{res.raw_bytes / 1e6:.1f} MB raw; statuses {res.statuses}; {res.events} events; "
+        f"{res.seconds / 60:.1f} min)"
+    )
+    typer.echo(f"sha256 {res.record.sha256}")
+    typer.echo(f"wrote {res.record_path}")
+
+
 @app.command("feature-catalogue")
 def feature_catalogue() -> None:
     """Write docs/feature_catalogue.md from the feature catalogue in code (no database)."""
