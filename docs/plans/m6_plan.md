@@ -219,6 +219,10 @@ Windows are chosen in this order. A candidate whose window shares an issue time 
      - **Smoke (informal; the clean images of `5cac84c`):** 17 of 17 page runs ok. A check in Chrome of the four pages, the API stopped and the API restarted is in the handoff.
      - **Seen, for the user's review:** the live app opens at the last issue time, a step 2 choice. No price baseline is published there: they end at 2026-09-29 14:00 UTC, a day before the last demand issue time. So the forecast explorer opens with a warning in place of the price chart.
 4. **Snapshot.**
+   - **Question round (2026-12-01):** the user chose every recommendation:
+     - **Navigation in the public app:** a window picker. The sidebar lists the 8 windows by their rule and NEM day. The date, time and step buttons stay inside the chosen window, and a `/?t=…` link inside a window opens that window. Every moment a viewer can reach is in the snapshot.
+     - **The snapshot app opens on** window 4 (the holdout median-error day) at 00:00 NEM of its day *D*. The forecast issued then covers the whole of *D*.
+     - **The live app opens at the last issue time where every product is published** (demand and both price baselines), read from `/v1/meta`: 00:00 30 Sep 2026 NEM, not 23:30, where no price baseline is published. A `/?t=…` link still opens any moment.
    - **4a (code):** `gridcast dashboard-windows`, then `docs/m6_snapshot_windows.md` committed. `gridcast dashboard-snapshot`, `SnapshotSource`'s download and hash check, and `dashboard/snapshot.json`.
    - **4b (run):** the export (written to `<data root>/dashboard/`), its size, and its SHA-256 recorded in `dashboard/snapshot.json`.
 5. **Verification.** Committed before any run: `gridcast dashboard-verify`, `gridcast report-m6` and their tests. Then one run and `reports/m6_dashboard.md`. A failure is reported as found; any fix and rerun is disclosed.
