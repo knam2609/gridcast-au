@@ -254,6 +254,14 @@ Windows are chosen in this order. A candidate whose window shares an issue time 
        - the degraded API at windows 5 and 6's last issue times.
        The page cases run at window 5's last issue time, where the anomaly browser has closed events to open.
      - **API request times** count only the requests that reach the API: the verifier caches responses as the app does.
+     - **The table oracle lives in `showcase/tables.py`,** not in `checks.py` as the question round said. `checks.fidelity` calls it.
+   - **5b (the first run, 2026-12-02 15:12 UTC, on the clean API and dashboard images of `1ce85c9`): all five criteria pass.** The numbers are in [`reports/m6_dashboard.md`](../../reports/m6_dashboard.md) (`1215ccb`). The run is stored as `<data root>/dashboard/verify_20261202_151217.json`, and its terminal output as `<data root>/logs/dashboard_verify_run1.log`.
+     - **V1:** 5,414 page states (S 4,216; L 1,198), with 3,666,626 chart points and 5,672,370 table cells compared; 0 states failing. 221,184 explanation figure builds; 0 problems.
+     - **V2:** 4,611 of 4,611 recorded responses equal the live API's, and all are byte-identical. The gate found 9 API-image inputs changed since `1136a82`, all allowed. S asked for 0 requests the snapshot lacks.
+     - **V3, V4:** 0 failing states in S and L.
+     - **V5:** 31 of 31 cases. `/health` was `degraded` (model_files) without the model files, then `ok` on `1ce85c9` (not dirty) once they were restored.
+     - **Phases:** V2 parity 7.0 min, S 29.8 min, L 2.4 min, V5 0.4 min.
+     - **Changed after the run, with no rerun.** `9bca4c7` added a reported-only "Warnings shown" section to the report, to explain why L has 198 seeded leads for 200 moments. Two L moments (2023-12-30 20:03 and 2024-01-14 04:55 UTC) fall on issue times inside the configured gap in the GFS temperature archive ([`reports/m3_intervals.md`](../../reports/m3_intervals.md)). The API serves the demand and price forecasts there, but answers the explanation with 404 "no stored forecast … to explain". The page shows that and offers no lead. No verdict or number changed. The report discloses the addition.
 6. **README and publishing.** A question round first (screenshots: how they are made; what the README says about the public app).
    - The README's dashboard section, written from `reports/m6_dashboard.md`.
    - The outcome in this plan and the handoff.

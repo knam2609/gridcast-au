@@ -2,6 +2,20 @@
 
 Read this, then [`m6_plan.md`](m6_plan.md). For the M5 history, see [`m5_handoff.md`](m5_handoff.md) and [`m5_plan.md`](m5_plan.md).
 
+> **Update, 2026-12-03 (step 5 done):** the verification (local, not pushed; on `m6-dashboard`). Question round `afc1e0f`: the user chose every recommendation. Those were a no-change gate for V2's API image; an independent table oracle; the verifier restarts the API without its model files itself; and L's pages run on the host. Code `fafb056` + `1ce85c9`, report renderer `9bca4c7`, report `1215ccb`.
+> - **What exists:**
+>   - `gridcast dashboard-verify` / `make dashboard-verify` (`src/gridcast/showcase/verify.py`). It refuses unless the API and dashboard images are the clean HEAD and the gate passes. It never overwrites a stored run (`<data root>/dashboard/verify_<stamp>.json`).
+>   - The V1 table oracle (`showcase/tables.py`).
+>   - `gridcast report-m6` / `make report-m6` (`showcase/report.py`), which writes `reports/m6_dashboard.md` from every stored run.
+>   - Config `dashboard.verify` (seed 1203, 200 live moments). It is parsed in `showcase/verify.py`, not `gridcast.config`.
+> - **The first run passes V1–V5,** on the clean images of `1ce85c9`. Every number is in [`reports/m6_dashboard.md`](../../reports/m6_dashboard.md); plan §4 step 5b has a summary. Phases: V2 7.0 min, S 29.8 min, L 2.4 min, V5 0.4 min. The API was restored to `ok` on the same build.
+> - **Keep in mind:**
+>   - **Never add dashboard settings to `src/gridcast/config.py`.** The API imports it, so the gate refuses, and the snapshot would have to be re-exported. The gate refused my own first 5a commit for exactly this, before any run.
+>   - Any change to an API-image input outside the exceptions has the same effect: re-export the snapshot, then rerun.
+> - **Disclosed:** the report's "Warnings shown" section was added after the run, with no rerun. It explains 198 leads for 200 L moments: two moments fall in M3's GFS archive gap, where the API has no forecast to explain (404).
+> - **For the user's review:** the choices listed in plan §4, step 5a.
+> - **Open for step 6** (question round first): the README's dashboard section, written from the report; screenshots, and how they are made; `.streamlit/config.toml` for Community Cloud. Then, only when the user asks: push, the PR, the `m6-snapshot` release with the file, and the deployment.
+
 > **Update, 2026-12-01 (step 4 done):** the public snapshot (local, not pushed; on `m6-dashboard`). Question round `cdc6afd` (the user chose every recommendation: a window picker; the public app opens on window 4 at 00:00 NEM; the live app opens where every product is published). Code `290129a` + `25f63f5`, windows `1136a82`, record `7498d05`, picker fix `22b3a20`.
 > - **What exists:**
 >   - `gridcast dashboard-windows` / `make dashboard-windows` (`src/gridcast/showcase/windows.py`) → `docs/m6_snapshot_windows.md`, each ranking with its candidates;
