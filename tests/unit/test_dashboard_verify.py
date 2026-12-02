@@ -598,6 +598,7 @@ def test_the_report_renders_every_run(stored: Any) -> None:
     for title in report.VIEW_TITLES.values():
         assert title in out
     assert "Every lead's explanation figure" in out
+    assert "## Warnings shown" in out and "evolution targets at 2 moments" in out
     assert text.NOTE_SCORECARD not in out  # the report quotes no page text
     assert "| V5 |" in out and "**PASS**" in out
     with pytest.raises(ValueError, match="no verification run"):

@@ -328,6 +328,25 @@ def problems_section(run: Mapping[str, Any]) -> str:
     return "\n".join(lines) if lines else "None."
 
 
+def warnings_section(run: Mapping[str, Any]) -> str:
+    """The warnings pages showed (reported only: a warning is the page saying what the API
+    did not serve, e.g. no stored forecast to explain), and the choices not offered."""
+    lines = []
+    for s, title in SETS.items():
+        shown = [(p, w) for p in _pages(run, s) for w in p["warnings"]]
+        lines.append(f"- **{title}:** {n(len(shown))} warnings shown.")
+        lines += [f"  - {p['view']} · `{p['t']}` · {p['state']}: {w}" for p, w in shown[:10]]
+    moments = run["live_moments"]
+    leads = sum(p["set"] == "L" and p["state"].startswith("lead=") for p in run["pages"])
+    targets = sum(p["set"] == "L" and p["state"].startswith("target=") for p in run["pages"])
+    lines.append(
+        f"- **L's seeded choices:** {n(leads)} explanation leads and {n(targets)} evolution "
+        f"targets at {len(moments)} moments. A moment whose page offers no choice (nothing to "
+        "explain) is judged in its default state only."
+    )
+    return "\n".join(lines)
+
+
 def reported_section(run: Mapping[str, Any], cfg: AppConfig) -> str:
     rec = run["record"]
     d = run["dashboard"]
@@ -454,6 +473,10 @@ def render(
         "## Speed (reported only, the first run)",
         "",
         times_section(first),
+        "",
+        "## Warnings shown (reported only, the first run)",
+        "",
+        warnings_section(first),
         "",
         "## Reported only",
         "",
