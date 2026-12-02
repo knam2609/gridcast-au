@@ -254,6 +254,14 @@ def test_the_api_never_imports_what_the_gate_exempts() -> None:
         assert (PROJECT_ROOT / f).is_file()
 
 
+def test_the_verify_settings_are_read_outside_the_apis_config() -> None:
+    vc = verify.verify_settings()
+    assert vc.seed == 1203 and vc.live_moments == 200
+    raw = yaml.safe_load((PROJECT_ROOT / "configs" / "base.yaml").read_text(encoding="utf-8"))
+    assert raw["dashboard"]["verify"] == vc.model_dump()
+    assert "verify" not in load_config().dashboard.model_dump()  # the API's config ignores it
+
+
 # --------------------------------------------------------------------------- preflight
 
 
@@ -513,13 +521,9 @@ def stored(exported: Any, tmp_path_factory: pytest.TempPathFactory) -> tuple[Any
     path, record_path, record = exported
     out = tmp_path_factory.mktemp("runs")
     cfg = load_config()
-    dash = cfg.dashboard.model_copy(
-        update={
-            "verify": cfg.dashboard.verify.model_copy(update={"live_moments": 2}),
-            "snapshot": cfg.dashboard.snapshot.model_copy(update={"output_dir": out}),
-        }
-    )
-    cfg = cfg.model_copy(update={"dashboard": dash})
+    snap = cfg.dashboard.snapshot.model_copy(update={"output_dir": out})
+    cfg = cfg.model_copy(update={"dashboard": cfg.dashboard.model_copy(update={"snapshot": snap})})
+    vc = verify.verify_settings().model_copy(update={"live_moments": 2})
     server = Server()
     g = verify.gate(BUILD, BUILD, _git(["src/gridcast/showcase/verify.py"]))
     dashboard = {
@@ -541,6 +545,7 @@ def stored(exported: Any, tmp_path_factory: pytest.TempPathFactory) -> tuple[Any
         dashboard,
         FakeControl(server),
         _closed_port(),
+        vc,
         transport=server.transport,
         stride=96,
     )

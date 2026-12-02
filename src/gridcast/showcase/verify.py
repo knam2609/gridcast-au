@@ -64,9 +64,10 @@ from urllib.parse import parse_qsl
 import httpx
 import numpy as np
 import yaml
+from pydantic import BaseModel, Field
 
 from gridcast.api.verify import build_problems
-from gridcast.config import PROJECT_ROOT, AppConfig
+from gridcast.config import PROJECT_ROOT, AppConfig, get_settings
 from gridcast.dashboard import app, figures, settings, text
 from gridcast.dashboard.asof import Grid, issue_time_at
 from gridcast.dashboard.palette import for_mode
@@ -119,6 +120,30 @@ CRITERIA = ("V1", "V2", "V3", "V4", "V5")
 UNJUDGED = ("exceptions", "errors", "setup")
 LEAKS = ("Traceback", "Errno", 'File "', "Exception", "httpx", "JSONDecodeError", "ConnectError")
 MODEL_FREE_VIEWS = (text.FORECAST, text.ANOMALIES, text.EVOLUTION)
+
+
+class VerifySettings(BaseModel):
+    """``dashboard.verify`` in ``configs/base.yaml``, fixed before the first run.
+
+    It is parsed here, not by :class:`gridcast.config.AppConfig` (which ignores the section):
+    the API imports ``gridcast.config``, so a new model there would change the API's code
+    after the snapshot's export, which the no-change gate refuses."""
+
+    seed: int  # L's moments; the seeded explanation leads (S, L); L's evolution targets
+    live_moments: int = Field(gt=0)  # L
+    max_examples: int = Field(gt=0)  # problems kept per criterion and judging set
+    timeout_s: float = Field(gt=0)  # per API request
+    restart_wait_s: float = Field(gt=0)  # V5: an API restart, until /health answers
+
+
+def verify_settings(path: Path | None = None) -> VerifySettings:
+    """The ``dashboard.verify`` section of the config file ``load_config`` reads."""
+    cfg_path = path or get_settings().config
+    if not cfg_path.is_absolute():
+        cfg_path = PROJECT_ROOT / cfg_path
+    with cfg_path.open(encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh)
+    return VerifySettings.model_validate(raw["dashboard"]["verify"])
 
 
 class VerifyRefused(Exception):
@@ -1189,13 +1214,13 @@ def run_verify(
     dashboard: Mapping[str, Any],
     control: ApiControl,
     closed_url: str,
+    vc: VerifySettings,
     progress: Callable[[str], None] = lambda _: None,
     transport: httpx.BaseTransport | None = None,
     stride: int = 1,
 ) -> VerifyResult:
     """V1–V5 in the order of the module docstring (the caller ran :func:`preflight`)."""
     _quiet_streamlit()
-    vc = cfg.dashboard.verify
     build = dict(health["build"])
     result = VerifyResult(
         started_at=_now(),

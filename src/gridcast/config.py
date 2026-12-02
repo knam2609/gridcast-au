@@ -669,19 +669,8 @@ class DashboardSnapshotConfig(BaseModel):
     timeout_s: float = Field(gt=0)
 
 
-class DashboardVerifyConfig(BaseModel):
-    """``gridcast dashboard-verify`` (m6_plan.md §3, step 5): fixed before the first run."""
-
-    seed: int  # L's moments; the seeded explanation leads (S, L); L's evolution targets
-    live_moments: int = Field(gt=0)  # L
-    max_examples: int = Field(gt=0)  # problems kept per criterion and judging set
-    timeout_s: float = Field(gt=0)  # per API request
-    restart_wait_s: float = Field(gt=0)  # V5: an API restart, until /health answers
-
-
 class DashboardConfig(BaseModel):
     snapshot: DashboardSnapshotConfig
-    verify: DashboardVerifyConfig
 
 
 class WeatherVariableConfig(BaseModel):

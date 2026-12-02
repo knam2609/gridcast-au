@@ -1660,9 +1660,11 @@ def dashboard_verify(
         render,
         run_verify,
         save,
+        verify_settings,
     )
 
     cfg = load_config()
+    vc = verify_settings()
     snap = cfg.dashboard.snapshot
     record_path = PROJECT_ROOT / snap.record
     api = ApiSource(url, 30)
@@ -1684,9 +1686,7 @@ def dashboard_verify(
     with socket.socket() as s:  # a port nothing listens on (V5: an unreachable API)
         s.bind(("127.0.0.1", 0))
         closed_url = f"http://127.0.0.1:{s.getsockname()[1]}"
-    control = ComposeApi(
-        checkout, cfg.data_path(Path("models")), cfg.dashboard.verify.restart_wait_s
-    )
+    control = ComposeApi(checkout, cfg.data_path(Path("models")), vc.restart_wait_s)
     for c in gate_result.changed:
         typer.echo(f"gate: {c['path']} changed since the export ({c['reason']})")
     result = run_verify(
@@ -1701,6 +1701,7 @@ def dashboard_verify(
         dashboard,
         control,
         closed_url,
+        vc,
         progress=typer.echo,
     )
     path = save(result, cfg)
