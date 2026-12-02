@@ -1630,6 +1630,95 @@ def dashboard_snapshot(
     typer.echo(f"wrote {res.record_path}")
 
 
+@app.command("dashboard-verify")
+def dashboard_verify(
+    url: Annotated[
+        str,
+        typer.Option(help="The running API container (make dashboard-verify passes its URL)"),
+    ] = "http://127.0.0.1:8000",
+    dashboard_url: Annotated[
+        str,
+        typer.Option(help="The running dashboard container (make dashboard-verify passes its URL)"),
+    ] = "http://127.0.0.1:8501",
+) -> None:
+    """M6 step 5: V1-V5 (m6_plan.md §3), saved under <data root>/dashboard/. Refused (exit 2,
+    nothing run or saved) unless the API is the clean image of the checkout's HEAD, nothing
+    the API runs changed since the snapshot's export, the snapshot file is the recorded one,
+    and the dashboard container is the clean image of HEAD. V5 restarts the API container
+    without its model files and restores it. Exit 1 if a criterion fails."""
+    import socket
+    from pathlib import Path
+
+    from gridcast.config import PROJECT_ROOT
+    from gridcast.dashboard.snapshot import SnapshotRecord
+    from gridcast.dashboard.source import ApiSource, Request, SourceError
+    from gridcast.provenance import git_sha
+    from gridcast.showcase.verify import (
+        ComposeApi,
+        dashboard_info,
+        preflight,
+        render,
+        run_verify,
+        save,
+    )
+
+    cfg = load_config()
+    snap = cfg.dashboard.snapshot
+    record_path = PROJECT_ROOT / snap.record
+    api = ApiSource(url, 30)
+    try:
+        record = SnapshotRecord.load(record_path)
+        health = api.fetch(Request.of("/health")).body
+    except SourceError as exc:
+        typer.echo(f"refused, nothing run or saved: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    finally:
+        api.close()
+    snapshot_path = cfg.data_path(snap.output_dir) / record.url.rsplit("/", 1)[1]
+    checkout = git_sha()
+    dashboard = dashboard_info(dashboard_url)
+    problems, gate_result = preflight(health, checkout, record, snapshot_path, dashboard)
+    if problems or checkout is None or gate_result is None:
+        typer.echo("refused, nothing run or saved: " + "; ".join(problems), err=True)
+        raise typer.Exit(code=2)
+    with socket.socket() as s:  # a port nothing listens on (V5: an unreachable API)
+        s.bind(("127.0.0.1", 0))
+        closed_url = f"http://127.0.0.1:{s.getsockname()[1]}"
+    control = ComposeApi(
+        checkout, cfg.data_path(Path("models")), cfg.dashboard.verify.restart_wait_s
+    )
+    for c in gate_result.changed:
+        typer.echo(f"gate: {c['path']} changed since the export ({c['reason']})")
+    result = run_verify(
+        url,
+        cfg,
+        checkout,
+        health,
+        record,
+        record_path,
+        snapshot_path,
+        gate_result,
+        dashboard,
+        control,
+        closed_url,
+        progress=typer.echo,
+    )
+    path = save(result, cfg)
+    typer.echo(render(result))
+    typer.echo(f"saved {path}")
+    if not result.passed:
+        raise typer.Exit(code=1)
+
+
+@app.command("report-m6")
+def report_m6() -> None:
+    """M6 step 5: write reports/m6_dashboard.md from every stored verification run
+    (dashboard-verify) and the snapshot's record."""
+    from gridcast.showcase.report import write_report
+
+    typer.echo(f"wrote {write_report(load_config())}")
+
+
 @app.command("feature-catalogue")
 def feature_catalogue() -> None:
     """Write docs/feature_catalogue.md from the feature catalogue in code (no database)."""

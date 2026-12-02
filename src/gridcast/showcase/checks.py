@@ -6,7 +6,8 @@ bodies the page fetched. Three checks return their problems as text (none: pass)
 
 * :func:`fidelity` (V1): every point of every data trace is a field of a fetched response,
   exactly (float equality on the parsed JSON; times after the UTC → NEM conversion), and
-  every data trace says where its values come from;
+  every data trace says where its values come from; every table equals its independent
+  rebuild from the bodies, cell by cell (:mod:`gridcast.showcase.tables`);
 * :func:`no_hindsight` (V3): the §2.1 rules hold for what is drawn and listed;
 * :func:`disclosures` (V4): the view's disclosure texts (exact), the split label wherever a
   forecast is drawn, the licences, and in the public snapshot its own note.
@@ -29,8 +30,10 @@ from typing import Any
 from gridcast.dashboard import text
 from gridcast.dashboard.asof import Grid, event_state, issue_time_at
 from gridcast.dashboard.pages.common import TABLE_PREFIX
+from gridcast.dashboard.settings import MERGE_GAP
 from gridcast.dashboard.source import Reply, meta_request
 from gridcast.dashboard.times import NEM, UTC, parse_utc
+from gridcast.showcase import tables as table_oracle
 
 ITEMS = re.compile(r"(\w+)(?:\[(\w+)=(-?\d+)\]\.(\w+))?")
 EVENT_DETAIL = re.compile(r"/v1/anomalies/(\d+)")
@@ -54,6 +57,7 @@ class PageRun:
     exceptions: list[str] = field(default_factory=list)
     bodies: dict[str, Any] = field(default_factory=dict)  # request key → parsed 200 body
     snapshot: Mapping[str, Any] | None = None  # the info of a windowed snapshot read from
+    choices: dict[str, Any] = field(default_factory=dict)  # the page's widget values (CHOICES)
 
     @property
     def meta(self) -> Mapping[str, Any]:
@@ -62,6 +66,35 @@ class PageRun:
 
 def _bodies(replies: Mapping[str, Reply]) -> dict[str, Any]:
     return {k: r.body for k, r in replies.items() if r.status == 200}
+
+
+# The page widgets whose values decide what a table holds: choice → (kind, key or prefix).
+CHOICES = {
+    "explain_lead": ("selectbox", "explain_lead-"),
+    "evolution_target": ("selectbox", "evolution_target-"),
+    "anomaly_window": ("selectbox", "anomaly_window"),
+    "anomaly_event": ("selectbox", "anomaly_event-"),
+    "anomaly_tiers": ("multiselect", "anomaly_tiers"),
+    "anomaly_categories": ("multiselect", "anomaly_categories"),
+    "anomaly_detectors": ("multiselect", "anomaly_detectors"),
+}
+
+
+def choices(at: Any) -> dict[str, Any]:
+    """The values of the page's choice widgets (:data:`CHOICES`), by choice; a prefix
+    matches one widget per page (its key carries the issue time or *t*)."""
+    out: dict[str, Any] = {}
+    for name, (kind, key) in CHOICES.items():
+        found = [
+            w
+            for w in getattr(at, kind)
+            if w.key == key or (key.endswith("-") and str(w.key).startswith(key))
+        ]
+        if len(found) > 1:
+            raise ValueError(f"{len(found)} widgets match {key!r}")
+        if found:
+            out[name] = found[0].value
+    return out
 
 
 def collect(
@@ -88,6 +121,7 @@ def collect(
     run.sidebar = texts(at.sidebar)
     run.errors = [str(e.value) for e in at.error]
     run.exceptions = [str(e.value) for e in at.exception]
+    run.choices = choices(at)
     return run
 
 
@@ -163,7 +197,13 @@ def _traces(run: PageRun) -> Iterable[tuple[int, dict[str, Any]]]:
 # --------------------------------------------------------------------------- V1
 
 
-def fidelity(run: PageRun) -> list[str]:
+def fidelity(run: PageRun, merge_gap: dt.timedelta = MERGE_GAP) -> list[str]:
+    """V1 for the charts (each trace against the source its ``meta`` names) and the tables
+    (against :func:`gridcast.showcase.tables.table_problems`)."""
+    return chart_fidelity(run) + table_oracle.table_problems(run, merge_gap)
+
+
+def chart_fidelity(run: PageRun) -> list[str]:
     problems: list[str] = []
     for c, trace in _traces(run):
         name = f"chart {c} trace {trace.get('name')!r}"
@@ -335,12 +375,14 @@ def disclosures(run: PageRun, grid: Grid) -> list[str]:
 
 
 def judge(run: PageRun, grid: Grid, merge_gap: dt.timedelta) -> dict[str, list[str]]:
-    """Every check's problems, by criterion; the run must also have raised nothing."""
+    """Every check's problems, by criterion; the run must also have raised nothing and shown
+    no error (a page that stopped on one was not judged)."""
     return {
-        "V1": fidelity(run),
+        "V1": fidelity(run, merge_gap),
         "V3": no_hindsight(run, grid, merge_gap),
         "V4": disclosures(run, grid),
         "exceptions": list(run.exceptions),
+        "errors": list(run.errors),
     }
 
 

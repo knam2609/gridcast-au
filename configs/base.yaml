@@ -392,6 +392,13 @@ dashboard:
     release_repo: knam2609/gridcast-au
     release_tag: m6-snapshot      # the GitHub Release the user publishes (asset gridcast-snapshot-<sha256[:12]>.zip)
     timeout_s: 120                # per request during the export
+  verify:
+    # `gridcast dashboard-verify` (m6_plan.md §3; step 5). Fixed before the first run.
+    seed: 1203                    # L's moments, the seeded explanation leads (S and L), L's evolution targets
+    live_moments: 200             # L: moments drawn uniformly at minute resolution over the replay
+    max_examples: 20              # problems kept per criterion and judging set (every one is counted)
+    timeout_s: 120                # per API request
+    restart_wait_s: 240           # V5: an API restart, until /health answers as expected
 
 aemo:
   # AEMO's own demand forecasts: every run of 30-minute pre-dispatch and 5-minute
