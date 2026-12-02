@@ -393,6 +393,8 @@ DISCLOSURES = (
     "yet. A tampered local file went through the configured app.",
     "**The degraded API** was the same image restarted by `docker compose` without "
     "`docker-compose.models.yml`, then restored with it.",
+    '**The "Warnings shown" section was added after the first run** (step 5b), to explain '
+    "why L holds fewer seeded leads than moments. No verdict or number changed.",
     "**V3's property tests** (random *t*, off-grid minutes, split boundaries) are unit tests "
     "(`tests/unit/test_dashboard_asof.py`), run by `make test`, not by this command.",
 )
