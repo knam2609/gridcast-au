@@ -2,6 +2,8 @@
 
 Read this, then [`m6_plan.md`](m6_plan.md). For the M5 history, see [`m5_handoff.md`](m5_handoff.md) and [`m5_plan.md`](m5_plan.md).
 
+> **Update, 2026-12-07 (step 6 question round):** the user chose every recommendation (plan §4, step 6): screenshots from a committed script (`make dashboard-screenshots`, Playwright with the installed Chrome, the app reading the snapshot file); one per view at moments set by the window rule (windows 2 and 6); the README written now with the public app "not deployed yet", the link added after the user deploys; the no-change gate left as committed, so after the README commit a dashboard fix means a re-export and a rerun. The Community Cloud docs were checked (plan §4, step 6): `.streamlit/config.toml` belongs at the repository root, and `dashboard/requirements.txt` is used.
+
 > **Update, 2026-12-03 (step 5 done):** the verification (local, not pushed; on `m6-dashboard`). Question round `afc1e0f`: the user chose every recommendation. Those were a no-change gate for V2's API image; an independent table oracle; the verifier restarts the API without its model files itself; and L's pages run on the host. Code `fafb056` + `1ce85c9`, report renderer `9bca4c7`, report `1215ccb`.
 > - **What exists:**
 >   - `gridcast dashboard-verify` / `make dashboard-verify` (`src/gridcast/showcase/verify.py`). It refuses unless the API and dashboard images are the clean HEAD and the gate passes. It never overwrites a stored run (`<data root>/dashboard/verify_<stamp>.json`).
