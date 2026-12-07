@@ -1,12 +1,14 @@
 """The README's screenshots (m6_plan.md §4, step 6; ``gridcast.showcase.screenshots``).
 
 What can be checked without a browser: the moments and choices the window rule sets, the
-command that serves the app, and the public app's Streamlit settings. The images themselves
-are checked by eye (§3.2)."""
+command that serves the app, the public app's Streamlit settings, and that the committed
+images are the script's (their manifest lists exactly its shots, run from a clean commit).
+The images themselves are checked by eye (§3.2)."""
 
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -27,6 +29,7 @@ STEP = dt.timedelta(minutes=5)
 GRID = Grid.from_meta(SyntheticApi().meta())
 W2 = Window(2, "holdout", dt.date(2026, 1, 20), "highest-error day")
 W6 = Window(6, "dev", dt.date(2024, 2, 13), "largest severe event")
+FIGURES = PROJECT_ROOT / "reports" / "figures"
 
 
 def _event(
@@ -221,3 +224,24 @@ def test_playwright_is_for_development_only() -> None:
     pyproject = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text())
     assert any(d.startswith("playwright") for d in pyproject["dependency-groups"]["dev"])
     assert not any(d.startswith("playwright") for d in pyproject["project"]["dependencies"])
+
+
+# --------------------------------------------------------------------------- the committed images
+
+
+def test_the_committed_images_are_the_scripts() -> None:
+    """``make dashboard-screenshots`` wrote every image with its manifest, from the recorded
+    snapshot, at a clean commit, for exactly the script's shots."""
+    m = json.loads((FIGURES / sc.MANIFEST).read_text())
+    record = json.loads((PROJECT_ROOT / "dashboard" / "snapshot.json").read_text())
+    assert m["snapshot"] == {"sha256": record["sha256"], "api_build": record["api_build"]}
+    assert re.fullmatch(r"[0-9a-f]{40}", m["code"]), "run from a dirty or unknown checkout"
+    assert [
+        (s["file"], s["view"], s["window"], s["height"], s["collapsed"]) for s in m["shots"]
+    ] == [(f"{s.name}.png", s.view, s.rule, s.height, list(s.collapse)) for s in sc.SHOTS]
+    for s in m["shots"]:
+        png = (FIGURES / s["file"]).read_bytes()
+        assert png[:8] == b"\x89PNG\r\n\x1a\n"
+        width = int.from_bytes(png[16:20], "big")
+        height = int.from_bytes(png[20:24], "big")
+        assert (width, height) == (sc.WIDTH * sc.SCALE, s["height"] * sc.SCALE)
