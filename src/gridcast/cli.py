@@ -1720,6 +1720,48 @@ def report_m6() -> None:
     typer.echo(f"wrote {write_report(load_config())}")
 
 
+@app.command("dashboard-screenshots")
+def dashboard_screenshots() -> None:
+    """M6 step 6: the README's screenshots of the public app, served from the snapshot file
+    (checked against dashboard/snapshot.json), into reports/figures/m6_*.png with a manifest.
+    Needs Google Chrome. Exit 2 if the snapshot file is missing or not the recorded one."""
+    import tempfile
+    from pathlib import Path
+
+    from gridcast.config import PROJECT_ROOT
+    from gridcast.dashboard.snapshot import SnapshotRecord, open_snapshot
+    from gridcast.dashboard.source import Archive, SourceError
+    from gridcast.provenance import git_sha
+    from gridcast.showcase.screenshots import plan, run
+
+    code = git_sha()  # before any image is written
+    cfg = load_config()
+    snap = cfg.dashboard.snapshot
+    record_path = PROJECT_ROOT / snap.record
+    try:
+        record = SnapshotRecord.load(record_path)
+        snapshot_path = cfg.data_path(snap.output_dir) / record.url.rsplit("/", 1)[1]
+        source = open_snapshot(record_path, snapshot_path, Path(tempfile.gettempdir()))
+    except SourceError as exc:
+        typer.echo(f"refused, nothing written: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        planned = plan(Archive(source), source.info)
+    finally:
+        source.close()
+    paths = run(
+        planned,
+        snapshot_path,
+        record.as_json(),
+        PROJECT_ROOT,
+        PROJECT_ROOT / "reports" / "figures",
+        code,
+        progress=typer.echo,
+    )
+    for path in paths:
+        typer.echo(f"wrote {path.relative_to(PROJECT_ROOT)}")
+
+
 @app.command("feature-catalogue")
 def feature_catalogue() -> None:
     """Write docs/feature_catalogue.md from the feature catalogue in code (no database)."""

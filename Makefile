@@ -23,7 +23,7 @@ DASHBOARD_PORT ?= $(or $(shell sed -n 's/^GRIDCAST_DASHBOARD_PORT=//p' .env 2>/d
 DASHBOARD_URL ?= http://127.0.0.1:$(DASHBOARD_PORT)
 DASHBOARD_IMAGE_FILES := dashboard/Dockerfile dashboard/Dockerfile.dockerignore dashboard/requirements.txt dashboard/streamlit_app.py src/gridcast/__init__.py src/gridcast/dashboard
 
-.PHONY: help setup lint format typecheck test test-integration test-host db-up db-down migrate ingest ingest-daily ingest-aemo ingest-aemo-poe ingest-generation weather calendar dq backtest backtest-ml evaluate-holdout weather-ablation report report-m2 report-aemo report-holdout intervals-conformal backtest-qr intervals-cqr intervals-halfhour intervals-freeze-check backtest-qr-holdout evaluate-holdout-intervals report-m3 report-m3-aemo report-m3-holdout anomaly-reference-events anomalies-smoke explain-smoke evidence-smoke anomalies-freeze-check anomalies-dev report-m4 anomalies-diagnose-v1 anomalies-reproduce evaluate-holdout-anomalies report-m4-holdout explain-dev explain-holdout report-m4-explain report-m4-explain-holdout publish publish-check api api-schema api-up api-down api-smoke api-verify report-m5 dashboard-requirements dashboard-up dashboard-down dashboard-smoke dashboard-windows dashboard-snapshot dashboard-verify report-m6 catalogue feature-audit pipeline
+.PHONY: help setup lint format typecheck test test-integration test-host db-up db-down migrate ingest ingest-daily ingest-aemo ingest-aemo-poe ingest-generation weather calendar dq backtest backtest-ml evaluate-holdout weather-ablation report report-m2 report-aemo report-holdout intervals-conformal backtest-qr intervals-cqr intervals-halfhour intervals-freeze-check backtest-qr-holdout evaluate-holdout-intervals report-m3 report-m3-aemo report-m3-holdout anomaly-reference-events anomalies-smoke explain-smoke evidence-smoke anomalies-freeze-check anomalies-dev report-m4 anomalies-diagnose-v1 anomalies-reproduce evaluate-holdout-anomalies report-m4-holdout explain-dev explain-holdout report-m4-explain report-m4-explain-holdout publish publish-check api api-schema api-up api-down api-smoke api-verify report-m5 dashboard-requirements dashboard-up dashboard-down dashboard-smoke dashboard-windows dashboard-snapshot dashboard-verify report-m6 dashboard-screenshots catalogue feature-audit pipeline
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -252,6 +252,9 @@ dashboard-verify: ## M6 step 5: V1-V5 against the API and dashboard containers a
 
 report-m6: ## M6 step 5: write reports/m6_dashboard.md from every stored dashboard verification run
 	$(UV) run gridcast report-m6
+
+dashboard-screenshots: ## M6 step 6: the README's screenshots of the public app from the snapshot file (Playwright + the installed Google Chrome) → reports/figures/m6_*.png and a manifest
+	$(UV) run gridcast dashboard-screenshots
 
 catalogue: ## Regenerate docs/feature_catalogue.md from the feature catalogue in code
 	$(UV) run gridcast feature-catalogue
