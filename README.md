@@ -4,13 +4,14 @@
 
 GridCast-AU is a production-style data-science system for Australia's National Electricity Market (NEM). It ingests official AEMO market data and archived weather forecasts into PostgreSQL, checks data quality, and evaluates 24-hour-ahead forecasts of regional **demand** and **wholesale spot price** with a leakage-safe, walk-forward backtest.
 
-> **Status: milestones 1–5 of 7 are complete.**
+> **Status: milestones 1–6 of 7 are complete.**
 > - Milestone 1 delivered a reproducible Victorian data pipeline and correctly evaluated baseline forecasts for demand and price.
 > - Milestone 2 added weather-aware machine-learning forecasts of **demand**. They were judged against success criteria written before any result existed, compared with AEMO's own forecasts, and scored once on a holdout year that was set aside before the model was built.
 > - Milestone 3 added **prediction intervals** for demand: conformalised quantile regression on the milestone-2 model. They were judged against pre-registered criteria, compared with AEMO's probabilistic forecasts, and scored once on the same holdout year.
 > - Milestone 4 added **market anomaly detection** with a stated false-alarm rate and fact-only evidence for every alert, **SHAP explanations** of the milestone-2 demand model, and a descriptive analysis of when high and negative prices occur. The detectors were frozen before their development run. A disclosed revision of two detectors followed, and both versions were scored once on the holdout year.
 > - Milestone 5 serves these results through a read-only **HTTP API**: the demand forecasts with their prediction intervals, the price baselines, the actuals and the anomaly events. On request it rebuilds any demand forecast from the stored model and explains it. Criteria written before any API code existed check that every value it serves equals the stored one exactly.
-> - Price models and the dashboard are planned and **not built yet**; the sections below say so explicitly.
+> - Milestone 6 is a **dashboard** that replays the archive as of any moment, through the API only: what was known then, with what happened afterwards in a separately labelled hindsight layer. A public snapshot, recorded from the API and checked equal to it, lets anyone open it without the stack. Criteria written before any dashboard code existed check that every value it draws equals the API's. The public app is **not deployed yet**.
+> - A price model and live data are **not built yet**; the sections below say so explicitly.
 >
 > Every number in this README comes from a generated report:
 > - [`reports/m1_baseline.md`](reports/m1_baseline.md): the M1 baselines.
@@ -25,6 +26,7 @@ GridCast-AU is a production-style data-science system for Australia's National E
 > - [`reports/m4_holdout.md`](reports/m4_holdout.md): both anomaly recipes on the holdout, scored once each.
 > - [`reports/m4_explainability.md`](reports/m4_explainability.md) and [`reports/m4_explainability_holdout.md`](reports/m4_explainability_holdout.md): SHAP and price associations, development and holdout.
 > - [`reports/m5_api.md`](reports/m5_api.md): the API's parity, latency and contract checks.
+> - [`reports/m6_dashboard.md`](reports/m6_dashboard.md): the dashboard's fidelity, snapshot parity, no-hindsight, disclosure and failure checks.
 
 ---
 
@@ -40,7 +42,7 @@ GridCast-AU answers five questions for Victoria (`VIC1`):
 4. When is the market behaving abnormally?
 5. Which factors are associated with unusually high demand or price?
 
-Milestone 1 answers the question that has to come first: **what does a forecast need to beat?** Milestone 2 answers question 1 for demand. It also tests whether the answer holds up on a year the model never saw, and how it compares with the operator's own forecast. Milestone 3 answers question 3 for demand: how wide the uncertainty is, and whether an interval's stated level can be trusted. Milestone 4 answers questions 4 and 5. It flags abnormal market intervals at a stated false-alarm rate, with the observable facts around each one. It also describes which conditions are associated with high demand and extreme prices, without claiming causes. Milestone 5 serves those answers over HTTP, so that a dashboard or another system can use them. It also shows that what it serves is exactly what was scored.
+Milestone 1 answers the question that has to come first: **what does a forecast need to beat?** Milestone 2 answers question 1 for demand. It also tests whether the answer holds up on a year the model never saw, and how it compares with the operator's own forecast. Milestone 3 answers question 3 for demand: how wide the uncertainty is, and whether an interval's stated level can be trusted. Milestone 4 answers questions 4 and 5. It flags abnormal market intervals at a stated false-alarm rate, with the observable facts around each one. It also describes which conditions are associated with high demand and extreme prices, without claiming causes. Milestone 5 serves those answers over HTTP, so that a dashboard or another system can use them. It also shows that what it serves is exactly what was scored. Milestone 6 puts them in front of a person: a dashboard that replays any moment of the archive as it was known then, and draws only what the API serves.
 
 ## Why electricity forecasting matters
 
@@ -106,6 +108,9 @@ flowchart LR
     PB -->|forecasts<br/>forecast_intervals| E
     E --> API[Read-only API<br/>FastAPI in Compose]
     L -->|stored models,<br/>read-only| API
+    API --> DB[Dashboard<br/>Streamlit + Plotly]
+    API -->|recorded,<br/>checked equal| SN[Public snapshot<br/>8 windows]
+    SN --> PA[Public app<br/>the same dashboard]
 ```
 
 | Layer | Implementation |
@@ -121,7 +126,8 @@ flowchart LR
 | Explanations | `explainability/`: TreeSHAP of the stored milestone-2 boosters behind the E1 reproduction gate, the whole-forecast decomposition, and the price associations |
 | Serving | `serving/`: `gridcast publish` loads the scored forecasts, the rearranged intervals and the price baselines into Postgres (binary COPY, migration `0009`). It reads every row back against its parquet source and records each publication |
 | API | `api/`: FastAPI on uvicorn with typed pydantic responses and a read-only engine. Recompute and explain run through milestone 2's and milestone 4's own code. The OpenAPI contract is committed (`docs/openapi.json`), and `api-verify` checks the container (`Dockerfile`, Compose service `api`) |
-| Tooling | uv, Python 3.12, ruff, mypy, pytest + hypothesis, structlog, typer CLI, LightGBM, scikit-learn, FastAPI, httpx |
+| Dashboard | `src/gridcast/dashboard/`: Streamlit + Plotly pages that read the API and nothing else. The package imports nothing else from the project, and the public app installs only `dashboard/requirements.txt`. The replay rules are in `asof.py`. `showcase/` holds the snapshot's window rule and exporter, the V1–V5 verifier and the screenshots |
+| Tooling | uv, Python 3.12, ruff, mypy, pytest + hypothesis, structlog, typer CLI, LightGBM, scikit-learn, FastAPI, httpx, Streamlit, Plotly, Playwright (screenshots only) |
 
 The schema keys every table by `region_id`, so adding another NEM region is a configuration change (`configs/base.yaml`), not a migration.
 
@@ -372,7 +378,103 @@ curl -s 'http://127.0.0.1:8000/v1/anomalies?start=2026-07-01T00:00:00Z&end=2026-
 - This is a software check, not a statistical holdout. A fix and a rerun would be allowed, shown beside the first run; none was needed.
 - The criteria cover neither accuracy (nothing is re-scored) nor load (there is no concurrency test).
 
+## The dashboard
+
+**Milestone 6: show what was scored, as it was known at the time.** The design and the criteria V1–V5 were fixed in [`docs/plans/m6_plan.md`](docs/plans/m6_plan.md) before any dashboard code existed. The dashboard is a client of the milestone-5 API and of nothing else. Every value it draws is a field of an API response, and it computes no number of its own: it converts times (UTC → NEM time) and chooses which served values to show.
+
+**Replay as of a moment *t*.** The viewer picks *t* in NEM time and steps it by 30 minutes or a day. Each page shows what was known at *t*:
+- the forecast shown is the latest one issued at or before *t*;
+- actuals after *t* appear only in a **hindsight layer** (grey, dashed, labelled), which one switch turns off;
+- an anomaly event appears once its first interval has passed. While it is still open, it shows only "alert open since …"; its detail appears once it has closed (30 quiet minutes after its last interval);
+- evidence published after an event (`retrospective`) is in the hindsight layer;
+- the scorecard is labelled as whole-period hindsight.
+
+| View | Shows |
+|---|---|
+| Forecast explorer | The 24-hour demand forecast issued at or before *t*, with its 50/80/95% intervals and the actuals; the two price baselines on a second chart |
+| Anomaly browser | The v2 events known at *t*, on a timeline and in a table, filtered by tier, category and detector; a closed event's summary and its evidence, each item with its source and whether it was known at the time |
+| Forecast explanation | The SHAP decomposition of the shown forecast at a chosen lead, by feature family and by feature, and how it adds up to the stored forecast |
+| Evolution and scorecard | Every forecast of one half-hour target issued by *t*, against its issue time; the pooled metrics that `/v1/meta` serves |
+
+Every page shows the `/v1/meta` disclosures that apply to it, word for word, the split wherever a forecast is drawn, and the data licences.
+
+![Forecast explorer](reports/figures/m6_forecast.png)
+*Forecast explorer, from the public snapshot: window 2, the holdout's highest-error day (Sun 9 Aug 2026), at 00:00 NEM. The forecast issued then, with the day's actuals in the hindsight layer.*
+
+![Evolution and scorecard](reports/figures/m6_evolution.png)
+*Evolution, at the same moment. The target is the one, of the 48 the page offers, where the forecast shown at t is furthest from the actual (13:00 NEM, 3,388.8 MW apart). The forecasts of it issued by t are drawn against their issue time; the actual is hindsight.*
+
+![Anomaly browser](reports/figures/m6_anomalies.png)
+*Anomaly browser: window 6, the holdout's largest severe event (event 2401, Wed 8 Jul 2026), at the window's last issue time (23:30 NEM). The event has closed, so its summary and evidence show. The events table is collapsed.*
+
+![Forecast explanation](reports/figures/m6_explain.png)
+*Forecast explanation, at the same moment: the forecast issued at 23:30 NEM, at the lead it opens on (its highest point).*
+
+The screenshots come from `make dashboard-screenshots`, which serves the app from the snapshot file and photographs it with Playwright and Chrome. The moments are set by the window rule, not chosen by eye, and so are the event and the target. [`reports/figures/m6_screenshots.json`](reports/figures/m6_screenshots.json) records each image's moment, choice and commit.
+
+**Two ways to run it.**
+- **Locally, against the API.** `make dashboard-up` starts the API, then the dashboard on http://127.0.0.1:8501. Any moment from August 2023 to September 2026 can be replayed, and explanations are computed on request.
+- **From the public snapshot**, without the API or the database. The public app (Streamlit Community Cloud) is **not deployed yet**. It reads a snapshot published as a GitHub Release asset. Until that release exists, run it from the file: `GRIDCAST_DASHBOARD_SOURCE=snapshot GRIDCAST_DASHBOARD_SNAPSHOT=<the file> uv run streamlit run dashboard/streamlit_app.py`.
+
+**The public snapshot.**
+- **What it holds:** 4,611 API responses (134.6 MB), recorded from the clean API image of `1136a82`. Those are every response the pages can ask for at any moment of 8 two-day windows, with explanations at every lead, plus all 1,127 v2 events.
+- **The windows were chosen by a rule**, fixed before any daily error was computed (the event ranking had been seen while planning). They include each split's worst-forecast day, as [`docs/m6_snapshot_windows.md`](docs/m6_snapshot_windows.md) shows:
+
+  | Window | Rule | Split | Day (NEM) |
+  |---:|---|---|---|
+  | 1 | highest-error day (MAE 1,147.4 MW) | development | Mon 16 Dec 2024 |
+  | 2 | highest-error day (MAE 970.7 MW) | holdout | Sun 9 Aug 2026 |
+  | 3 | median-error day | development | Wed 3 Jul 2024 |
+  | 4 | median-error day (the public app opens here) | holdout | Sat 11 Apr 2026 |
+  | 5 | largest severe event (event 1644, 5 detectors) | development | Tue 13 Feb 2024 |
+  | 6 | largest severe event (event 2401, 4 detectors) | holdout | Wed 8 Jul 2026 |
+  | 7 | highest price ($17,500.00/MWh) | development | Mon 5 Aug 2024 |
+  | 8 | seeded draw | holdout | Sun 19 Oct 2025 |
+
+- A sidebar picker lists the windows, and *t* stays inside the chosen one.
+- **Its integrity:** `dashboard/snapshot.json` records the file's SHA-256, and the app refuses a file that differs.
+- **What stays private:** no API or database is public, and recompute stays local. The public app installs only `dashboard/requirements.txt`: Streamlit, Plotly, httpx and tzdata, with their pinned dependencies.
+
+**Pre-registered criteria.** `gridcast dashboard-verify` judges what Streamlit would send to the browser: chart specs, table data and text, not pixels. It judges two sets. **S** is the public snapshot: every view at each of the windows' 768 issue times, plus a seeded explanation lead per moment and every evolution target at each window's last moment. **L** is 200 seeded moments against the live API.
+- **V1, fidelity:** every value handed to a chart or table equals the API field it comes from, exactly. No drawn value lacks a source field. Every lead's explanation figure is also built and checked at every S moment.
+- **V2, snapshot parity:** every recorded response equals the live API's answer to the same request, and S asks for nothing the snapshot lacks.
+- **V3, no hindsight:** every replay rule above holds in S and L. Unit property tests cover random moments, off-grid minutes and the split boundary.
+- **V4, disclosures:** each view shows every disclosure that applies, word for word, with the split label and the licences.
+- **V5, failure behaviour:** no page shows a traceback or an exception's text when the API is unreachable, answers 404, 422 or 500, or runs without its model files. A tampered snapshot is refused.
+
+**How the check was protected.**
+- `gridcast dashboard-verify` refuses unless the API and dashboard images are the checkout's clean commit.
+- It also refuses unless nothing the API runs has changed since the snapshot's export. Only the dashboard's own code, the CLI and the config's `dashboard` section may differ, and a unit test shows the API imports none of them.
+- Every run is kept. As in milestone 5, a fix and a rerun would be allowed, shown beside the first run; none was needed.
+
 ## Results
+
+### The dashboard: fidelity, snapshot parity and no hindsight (milestone 6)
+
+From [`reports/m6_dashboard.md`](reports/m6_dashboard.md): the first verification run, on 2 December 2026, against the clean API and dashboard images of `1ce85c9`.
+
+| # | Pre-registered criterion | Result |
+|---|---|---|
+| V1 | Every drawn value equals its API field | **PASS**: 5,414 page states in S and L. 3,666,626 chart points and 5,672,370 table cells compared, 0 states failing. 221,184 explanation figures built, 0 problems |
+| V2 | The snapshot equals the API | **PASS**: 4,611 of 4,611 recorded responses equal the live API's. S asked for 0 requests the snapshot lacks |
+| V3 | No hindsight | **PASS**: 5,414 page states, 0 failing |
+| V4 | Disclosures | **PASS**: 5,414 page states, 0 failing |
+| V5 | Failure behaviour | **PASS**: 31 of 31 cases |
+
+**5 of 5 criteria pass on the first verification run.** Nothing was rerun.
+
+| View | Page states (S + L) | p50 page run, S (s) | p95 page run, S (s) | p50 page run, L (s) | p95 page run, L (s) |
+|---|---:|---:|---:|---:|---:|
+| Forecast explorer | 768 + 200 | 0.109 | 0.166 | 0.090 | 0.129 |
+| Anomaly browser | 768 + 200 | 0.095 | 0.143 | 0.066 | 0.072 |
+| Forecast explanation | 1,536 + 398 | 0.061 | 0.124 | 0.058 | 0.502 |
+| Evolution and scorecard | 1,144 + 400 | 0.062 | 0.147 | 0.059 | 0.093 |
+
+- **The public snapshot is the API, byte for byte.** Every one of the 4,611 recorded responses was requested again from the live API. All were equal, and all were byte-identical. The snapshot was recorded from the API at `1136a82`, the verification ran it at `1ce85c9`, and the gate showed that only files the API never imports had changed in between.
+- **Nothing is drawn from after *t*, outside the hindsight layer.** This held at all 5,414 page states, and in all 221,184 explanation figures.
+- **Every failure is a message, not a traceback.** That held against a closed port, against 404 and 422 from the real API, against 500 from a stub (the API never answers 500 to user input), and against the API restarted without its model files. In the last case the stored views still drew, and the explanation showed the API's reason. A snapshot with one byte changed was refused, both as a local file and as a download (from a mock server, since the release is not published yet).
+- **Pages draw fast, except a live explanation.** The median page run took 0.058–0.109 s. A live explanation, the first time an issue time is shown, waits for the API's all-lead explain request (p95 497.8 ms in L).
+- **The pages were judged on the host, not in the dashboard container.** They ran under Streamlit's `AppTest`, with the same pinned Streamlit as the image. The container holds only what the public app installs, so the checks cannot run inside it. It had to be healthy, and the clean image of the same commit.
 
 ### The API: parity, latency and contract (milestone 5)
 
@@ -623,6 +725,15 @@ These M1 numbers cover a longer period than M2's development period, which start
 
 ## Failure cases
 
+### The dashboard (milestone 6)
+
+- **Where the weather archive has a gap, there is no explanation.**
+  - Two of L's 200 moments (2023-12-30 20:03 and 2024-01-14 04:55 UTC) fall on issue times inside the configured gap in the GFS temperature archive (December 2023 to January 2024; see [`reports/m3_intervals.md`](reports/m3_intervals.md)).
+  - The API serves their demand and price forecasts. It answers their explanation with 404 ("no stored forecast … to explain"), so the page shows that and offers no lead.
+  - This is why L holds 198 seeded explanation leads for 200 moments. The report's "Warnings shown" section, added after the run and disclosed, says so.
+- **The charts show the point forecast outside its own 50% interval.** This is CQR's doing (see the API's failure cases), and the forecast explorer carries a note saying so. On window 2's day the forecast line runs below its 50% band from late morning to mid-afternoon, as the screenshot shows.
+- **The public app downloads 134.6 MB at a cold start.** Community Cloud puts idle apps to sleep, so a visitor may wait for the download. Its time is not measured yet; it will be reported (not judged) once the app is deployed.
+
 ### The API (milestone 5)
 
 - **Explain has little headroom.**
@@ -732,6 +843,7 @@ These M1 numbers cover a longer period than M2's development period, which start
 - **A consumer of the API can check what it is given.**
   - Every response names its split and run ids. `/v1/meta` serves the scored metrics and the disclosures beside the data.
   - Recompute rebuilds any served demand forecast from the stored model, so a forecast can be audited after the fact.
+- **Review a past forecast as it was seen at the time.** The dashboard's replay keeps hindsight apart. A miss such as 9 Aug 2026 can be reviewed as a forecaster would have seen it: the forecast and its intervals, and the alerts that had closed by then. What happened next is a separate layer that can be switched off.
 - **Budget for explain, not for the stored endpoints.** A dashboard can draw forecasts, intervals and anomalies on demand. An explanation of all 288 leads takes hundreds of milliseconds, and model requests are served one at a time, so it is better to request single leads (`lead=`) or cache the explanations. Neither was measured.
 - **Holdout comparisons need context.**
   - Price errors are lower in the holdout year for every baseline: the median profile's MAE is $40.4/MWh versus $62.9/MWh in development. The market was calmer; no model improved.
@@ -762,7 +874,10 @@ These M1 numbers cover a longer period than M2's development period, which start
   - Detection power is measured on synthetic injections of fixed shapes, which real disturbances need not resemble.
 - **SHAP describes the model, and the price tables describe co-occurrence.** Neither identifies a cause. Correlated inputs share SHAP credit, which is why the summaries use feature families.
 - **The API is an archive, not a live service.** Nothing issued after the holdout year is served. Live data belongs to milestone 7.
-- **The API is local and open.** It has no authentication or rate limiting, listens on 127.0.0.1 only, and was not load-tested. Public hosting is decided with the dashboard (milestone 6).
+- **The API is local and open.** It has no authentication or rate limiting, listens on 127.0.0.1 only, and was not load-tested. Only the dashboard's snapshot app is meant to be public; the API stays local.
+- **The public dashboard is a recording.** It holds 8 two-day windows, with no recompute, and only those moments can be replayed. Its windows include failures by rule, but 8 days are not a representative sample of the archive.
+- **The dashboard's checks judge what Streamlit sends, not what the browser draws.** A rendering bug in Plotly's front end would not be caught. The screenshots are checked by eye. Load, concurrency and accessibility beyond a colour-blind-safe palette and text labels were not tested.
+- **Community Cloud sets some options itself,** among them usage statistics (on), whatever `.streamlit/config.toml` says. The local container sends none.
 - **The served intervals are not milestone 3's headline.** They are its reported-only *CQR, rearranged* row. Sorting the bounds was added after milestone 3's step-3 results were seen.
 - **Recompute and explain need the model files** on the data root. Without them, only the stored endpoints work.
 - **Market cap values** for some financial years come from secondary sources. They are used only as data-quality bounds.
@@ -824,6 +939,14 @@ make api-smoke             # M5: /health, then recompute and explain at one issu
 make api-verify            # M5: P2, P3, P5 and P6 against the container (minutes); refuses unless the image is HEAD and clean
 make report-m5             # M5: reports/m5_api.md from every stored verification run and the publications
 make api-down              # M5: stop the API container (PostgreSQL keeps running)
+make dashboard-up          # M6: start the API (make api-up), then the dashboard container on 127.0.0.1, port GRIDCAST_DASHBOARD_PORT (default 8501)
+make dashboard-smoke       # M6: every page drawn inside the container against the API (informal)
+make dashboard-windows     # M6: the snapshot's window rule → docs/m6_snapshot_windows.md (committed before any export)
+make dashboard-snapshot    # M6: record the public snapshot from the API container into <data root>/dashboard/ (minutes)
+make dashboard-verify      # M6: V1–V5 against both containers and the snapshot (~40 min); restarts the API without its model files, then restores it
+make report-m6             # M6: reports/m6_dashboard.md from every stored verification run
+make dashboard-screenshots # M6: the README's screenshots from the snapshot file (Playwright and Google Chrome)
+make dashboard-down        # M6: stop the dashboard container
 ```
 
 `make evaluate-holdout` checks before it starts, and refuses to run unless all of these hold:
@@ -844,6 +967,13 @@ On a fresh database it would score the holdout once; on this one it refuses, bec
 `make evaluate-holdout-anomalies` refuses unless the version's recipe matches its freeze, the working tree is clean, the version's development run is stored, and no holdout run exists for its hash. Before scoring, it recomputes the stored development run and requires every value to match exactly.
 
 `make publish` refuses to write unless the working tree is clean and every source run succeeded, with the batch and model that the configuration names. It is idempotent: a second run inserts nothing and checks every row again. `make api-verify` refuses, and stores nothing, unless the running image is the checkout's commit, built from clean files, and the checkout's tracked files are clean too. Every verification run is kept under `<data root>/serving/`, and `make report-m5` shows each one.
+
+`make dashboard-snapshot` refuses unless the API is the clean image of HEAD and the windows doc is committed and equal to the rule's output. `make dashboard-verify` refuses, and stores nothing, unless:
+- the API and dashboard images are the checkout's clean commit;
+- the snapshot file has the recorded SHA-256;
+- no input of the API image has changed since the snapshot's export, apart from the dashboard's own code, the CLI and the config's `dashboard` section.
+
+The README is itself an input of the API image, so since this README was written, the gate refuses a rerun against the current snapshot. A rerun would come after a fresh export, with a new file and SHA-256. Every run is kept under `<data root>/dashboard/`, and `make report-m6` shows each one.
 
 Quality gates:
 
@@ -868,9 +998,11 @@ Each run records its git commit, configuration and batch id in `model_runs`.
 configs/            base.yaml (regions, windows, forecast and ML setup, frozen config hash), market_limits.yaml
 sql/schema/         migration bodies (plain SQL)     sql/migrations/  Alembic env + revisions
 sql/checks/         data-quality queries
-src/gridcast/       ingestion/ validation/ database/ features/ weather/ forecasting/ models/ evaluation/ intervals/ anomalies/ explainability/ serving/ api/
+src/gridcast/       ingestion/ validation/ database/ features/ weather/ forecasting/ models/ evaluation/ intervals/ anomalies/ explainability/ serving/ api/ dashboard/ showcase/
 tests/              unit/ (no DB), integration/ (PostgreSQL) and host/ (main database and stored models, opt-in)
-docs/               data_sources.md, feature_catalogue.md, openapi.json (the API contract), m2_data_spike.md, m3_data_spike.md, m3_prescoring_spike.md, m4_reference_events.md, m4_v1_diagnosis.md, plans/ (milestone plans)
+docs/               data_sources.md, feature_catalogue.md, openapi.json (the API contract), m2_data_spike.md, m3_data_spike.md, m3_prescoring_spike.md, m4_reference_events.md, m4_v1_diagnosis.md, m6_snapshot_windows.md, plans/ (milestone plans)
 reports/            generated milestone reports + figures
-Dockerfile          the API image      docker-compose.yml, docker-compose.models.yml   PostgreSQL, the API, the read-only model mount
+Dockerfile          the API image      docker-compose.yml, docker-compose.models.yml   PostgreSQL, the API, the dashboard, the read-only model mount
+dashboard/          the dashboard's entry point (streamlit_app.py), requirements.txt (the public app's), snapshot.json (the snapshot's URL and SHA-256), its Dockerfile
+.streamlit/         config.toml, the public app's Streamlit settings
 ```
