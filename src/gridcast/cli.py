@@ -1547,6 +1547,221 @@ def report_m5() -> None:
         engine.dispose()
 
 
+@app.command("dashboard-windows")
+def dashboard_windows() -> None:
+    """M6 step 4: apply the snapshot's window rule (m6_plan.md §2.6) to the database and write
+    docs/m6_snapshot_windows.md, which is committed before any export."""
+    from gridcast.api.catalogue import read_only_engine
+    from gridcast.config import get_settings
+    from gridcast.showcase.windows import compute, doc_path
+
+    cfg = load_config()
+    engine = read_only_engine(get_settings().database_url)
+    try:
+        result, doc = compute(engine, cfg)
+    finally:
+        engine.dispose()
+    path = doc_path(cfg)
+    path.write_text(doc, encoding="utf-8")
+    for c in result.choices:
+        typer.echo(f"{c.window.rule}. {c.window.title}: {c.value}")
+    typer.echo(f"wrote {path}")
+
+
+@app.command("dashboard-snapshot")
+def dashboard_snapshot(
+    url: Annotated[
+        str,
+        typer.Option(help="The running API container (make dashboard-snapshot passes its URL)"),
+    ] = "http://127.0.0.1:8000",
+) -> None:
+    """M6 step 4: record the public snapshot from the running API into <data root>/dashboard/
+    and write dashboard/snapshot.json. Refused (exit 2, nothing written) unless the API image
+    is the checkout's HEAD, both are clean, and the committed windows doc is the rule's."""
+    from gridcast.api.catalogue import read_only_engine
+    from gridcast.config import PROJECT_ROOT, get_settings
+    from gridcast.dashboard.source import ApiSource, Request, SourceError
+    from gridcast.provenance import git_sha
+    from gridcast.showcase.snapshot import ExportRefused, export, preflight
+    from gridcast.showcase.windows import compute, doc_path
+
+    cfg = load_config()
+    snap = cfg.dashboard.snapshot
+    engine = read_only_engine(get_settings().database_url)
+    try:
+        result, doc = compute(engine, cfg)
+    finally:
+        engine.dispose()
+    source = ApiSource(url, snap.timeout_s)
+    try:
+        health = source.fetch(Request.of("/health")).body
+    except SourceError as exc:
+        typer.echo(f"refused, nothing written: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    checkout = git_sha()
+    problems = preflight(health, checkout, doc_path(cfg), doc)
+    if problems:
+        typer.echo("refused, nothing written: " + "; ".join(problems), err=True)
+        raise typer.Exit(code=2)
+    assert checkout is not None
+    out_dir = cfg.data_path(snap.output_dir)
+    try:
+        res = export(
+            source,
+            health,
+            result.windows,
+            cfg,
+            out_dir,
+            PROJECT_ROOT / snap.record,
+            checkout,
+            progress=typer.echo,
+        )
+    except (SourceError, ValueError, ExportRefused) as exc:
+        typer.echo(f"export failed, no snapshot written: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        source.close()
+    typer.echo(
+        f"wrote {res.path} ({res.record.bytes / 1e6:.1f} MB, {res.requests} responses, "
+        f"{res.raw_bytes / 1e6:.1f} MB raw; statuses {res.statuses}; {res.events} events; "
+        f"{res.seconds / 60:.1f} min)"
+    )
+    typer.echo(f"sha256 {res.record.sha256}")
+    typer.echo(f"wrote {res.record_path}")
+
+
+@app.command("dashboard-verify")
+def dashboard_verify(
+    url: Annotated[
+        str,
+        typer.Option(help="The running API container (make dashboard-verify passes its URL)"),
+    ] = "http://127.0.0.1:8000",
+    dashboard_url: Annotated[
+        str,
+        typer.Option(help="The running dashboard container (make dashboard-verify passes its URL)"),
+    ] = "http://127.0.0.1:8501",
+) -> None:
+    """M6 step 5: V1-V5 (m6_plan.md §3), saved under <data root>/dashboard/. Refused (exit 2,
+    nothing run or saved) unless the API is the clean image of the checkout's HEAD, nothing
+    the API runs changed since the snapshot's export, the snapshot file is the recorded one,
+    and the dashboard container is the clean image of HEAD. V5 restarts the API container
+    without its model files and restores it. Exit 1 if a criterion fails."""
+    import socket
+    from pathlib import Path
+
+    from gridcast.config import PROJECT_ROOT
+    from gridcast.dashboard.snapshot import SnapshotRecord
+    from gridcast.dashboard.source import ApiSource, Request, SourceError
+    from gridcast.provenance import git_sha
+    from gridcast.showcase.verify import (
+        ComposeApi,
+        dashboard_info,
+        preflight,
+        render,
+        run_verify,
+        save,
+        verify_settings,
+    )
+
+    cfg = load_config()
+    vc = verify_settings()
+    snap = cfg.dashboard.snapshot
+    record_path = PROJECT_ROOT / snap.record
+    api = ApiSource(url, 30)
+    try:
+        record = SnapshotRecord.load(record_path)
+        health = api.fetch(Request.of("/health")).body
+    except SourceError as exc:
+        typer.echo(f"refused, nothing run or saved: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    finally:
+        api.close()
+    snapshot_path = cfg.data_path(snap.output_dir) / record.url.rsplit("/", 1)[1]
+    checkout = git_sha()
+    dashboard = dashboard_info(dashboard_url)
+    problems, gate_result = preflight(health, checkout, record, snapshot_path, dashboard)
+    if problems or checkout is None or gate_result is None:
+        typer.echo("refused, nothing run or saved: " + "; ".join(problems), err=True)
+        raise typer.Exit(code=2)
+    with socket.socket() as s:  # a port nothing listens on (V5: an unreachable API)
+        s.bind(("127.0.0.1", 0))
+        closed_url = f"http://127.0.0.1:{s.getsockname()[1]}"
+    control = ComposeApi(checkout, cfg.data_path(Path("models")), vc.restart_wait_s)
+    for c in gate_result.changed:
+        typer.echo(f"gate: {c['path']} changed since the export ({c['reason']})")
+    result = run_verify(
+        url,
+        cfg,
+        checkout,
+        health,
+        record,
+        record_path,
+        snapshot_path,
+        gate_result,
+        dashboard,
+        control,
+        closed_url,
+        vc,
+        progress=typer.echo,
+    )
+    path = save(result, cfg)
+    typer.echo(render(result))
+    typer.echo(f"saved {path}")
+    if not result.passed:
+        raise typer.Exit(code=1)
+
+
+@app.command("report-m6")
+def report_m6() -> None:
+    """M6 step 5: write reports/m6_dashboard.md from every stored verification run
+    (dashboard-verify) and the snapshot's record."""
+    from gridcast.showcase.report import write_report
+
+    typer.echo(f"wrote {write_report(load_config())}")
+
+
+@app.command("dashboard-screenshots")
+def dashboard_screenshots() -> None:
+    """M6 step 6: the README's screenshots of the public app, served from the snapshot file
+    (checked against dashboard/snapshot.json), into reports/figures/m6_*.png with a manifest.
+    Needs Google Chrome. Exit 2 if the snapshot file is missing or not the recorded one."""
+    import tempfile
+    from pathlib import Path
+
+    from gridcast.config import PROJECT_ROOT
+    from gridcast.dashboard.snapshot import SnapshotRecord, open_snapshot
+    from gridcast.dashboard.source import Archive, SourceError
+    from gridcast.provenance import git_sha
+    from gridcast.showcase.screenshots import plan, run
+
+    code = git_sha()  # before any image is written
+    cfg = load_config()
+    snap = cfg.dashboard.snapshot
+    record_path = PROJECT_ROOT / snap.record
+    try:
+        record = SnapshotRecord.load(record_path)
+        snapshot_path = cfg.data_path(snap.output_dir) / record.url.rsplit("/", 1)[1]
+        source = open_snapshot(record_path, snapshot_path, Path(tempfile.gettempdir()))
+    except SourceError as exc:
+        typer.echo(f"refused, nothing written: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        planned = plan(Archive(source), source.info)
+    finally:
+        source.close()
+    paths = run(
+        planned,
+        snapshot_path,
+        record.as_json(),
+        PROJECT_ROOT,
+        PROJECT_ROOT / "reports" / "figures",
+        code,
+        progress=typer.echo,
+    )
+    for path in paths:
+        typer.echo(f"wrote {path.relative_to(PROJECT_ROOT)}")
+
+
 @app.command("feature-catalogue")
 def feature_catalogue() -> None:
     """Write docs/feature_catalogue.md from the feature catalogue in code (no database)."""

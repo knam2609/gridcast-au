@@ -656,6 +656,23 @@ class ServingConfig(BaseModel):
         return v
 
 
+class DashboardSnapshotConfig(BaseModel):
+    """The public snapshot (m6_plan.md §2.6, step 4). Outside every frozen hash."""
+
+    seed: int  # rule 8's draw
+    opening_rule: int = Field(ge=1, le=8)  # the window the public app opens on
+    windows_doc: Path  # in the repo: gridcast dashboard-windows writes it
+    output_dir: Path  # under the data root: the exported files
+    record: Path  # in the repo: the release asset's URL, size and SHA-256
+    release_repo: str = Field(pattern=r"^[\w.-]+/[\w.-]+$")
+    release_tag: str
+    timeout_s: float = Field(gt=0)
+
+
+class DashboardConfig(BaseModel):
+    snapshot: DashboardSnapshotConfig
+
+
 class WeatherVariableConfig(BaseModel):
     unit: str  # unit string Open-Meteo must report (checked on every response)
     kind: Literal["instant", "preceding_hour_mean"]
@@ -786,6 +803,7 @@ class AppConfig(BaseModel):
     anomalies_v2: AnomaliesV2Config
     explain_report: ExplainReportConfig
     serving: ServingConfig
+    dashboard: DashboardConfig
 
     @model_validator(mode="after")
     def _weather_regions_known(self) -> AppConfig:

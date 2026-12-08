@@ -1,5 +1,5 @@
-# Local, reproducible infrastructure: PostgreSQL (M1) and the read-only API (M5).
-# The dashboard (Streamlit) is added in a later milestone.
+# Local, reproducible infrastructure: PostgreSQL (M1), the read-only API (M5) and the
+# dashboard (M6).
 services:
   db:
     image: postgres:17
@@ -52,6 +52,37 @@ services:
       timeout: 6s
       retries: 3
       start_period: 60s
+
+  dashboard:
+    # M6 (docs/plans/m6_plan.md §1, §4 step 3). Start it with `make dashboard-up`, which starts
+    # the API first (`make api-up`) and records the commit. It reads the API over the Compose
+    # network; with the API down, the pages say so (V5).
+    profiles: ["dashboard"]
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+      args:
+        GIT_SHA: ${GRIDCAST_BUILD_GIT_SHA:-}
+        GIT_DIRTY: ${GRIDCAST_BUILD_DIRTY:-}
+    image: gridcast-dashboard
+    container_name: gridcast-dashboard
+    environment:
+      GRIDCAST_DASHBOARD_SOURCE: api
+      GRIDCAST_DASHBOARD_API_URL: http://api:8000
+    ports:
+      # Local only. The host port is GRIDCAST_DASHBOARD_PORT (.env), else 8501.
+      - "127.0.0.1:${GRIDCAST_DASHBOARD_PORT:-8501}:8501"
+    healthcheck:
+      # Streamlit's own health endpoint: the server is up (it draws no page).
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=5)"
+      interval: 10s
+      timeout: 6s
+      retries: 3
+      start_period: 30s
 
 volumes:
   pgdata:

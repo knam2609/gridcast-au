@@ -20,11 +20,11 @@ WORKDIR /app
 # The locked dependencies first (a cached layer until uv.lock changes), then the project,
 # installed editable so gridcast.config.PROJECT_ROOT is /app, as the checkout is on the host.
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-default-groups --no-install-project
 COPY README.md ./
 COPY configs ./configs
 COPY src ./src
-RUN uv sync --frozen --no-dev && python -m compileall -q src
+RUN uv sync --frozen --no-default-groups && python -m compileall -q src
 
 # Non-root. /data is the data root: only <data root>/models is mounted, read-only, by
 # docker-compose.models.yml.

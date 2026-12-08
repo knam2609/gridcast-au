@@ -1,0 +1,15 @@
+# The public app on Streamlit Community Cloud, and `streamlit run` from the repository root.
+# Community Cloud reads this file at the root even though the entry point is in dashboard/
+# (its docs, read 2026-12-07). It mirrors the dashboard image's STREAMLIT_* settings
+# (dashboard/Dockerfile; a unit test ties the two). Community Cloud overrides some options
+# itself, among them browser.gatherUsageStats (set to true there).
+
+[server]
+headless = true
+fileWatcherType = "none"
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "viewer"

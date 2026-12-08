@@ -1,0 +1,10 @@
+# The dashboard image's build context (BuildKit reads this file for dashboard/Dockerfile in
+# place of the root .dockerignore): only what the Dockerfile copies, never .env, .venv or data.
+*
+!dashboard/requirements.txt
+!dashboard/streamlit_app.py
+!src/gridcast/__init__.py
+!src/gridcast/dashboard/
+**/__pycache__
+**/*.py[cod]
+**/.DS_Store
