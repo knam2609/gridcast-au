@@ -10,8 +10,10 @@ a threshold. One visit, from a fresh headless Chrome, writes
   any other), so a page that draws is reading that file. GitHub's own digest of the release
   asset is recorded beside it.
 * **whether this visit made the app download it**, from the asset's download count on
-  GitHub before and after the visit. Another visitor in the same minutes would raise the
-  count too.
+  GitHub before and after the visit. GitHub shows a download minutes late: on 2026-12-09 a
+  direct download took 5-10 minutes to show, and the first check's 3-minute wait saw no
+  change. So the check waits up to 20 minutes. Another visitor in that time would raise
+  the count too.
 * **how long the visitor waited:** until Community Cloud's health check answered, until the
   first page had drawn its charts (on a fresh start, that includes the download and the hash
   check), and for each of the four pages after it.
@@ -51,8 +53,8 @@ PAGES = (
 WIDTH, HEIGHT = 1440, 1000  # CSS pixels
 PAGE_TIMEOUT_MS = 600_000  # a cold first page downloads the snapshot
 GITHUB_API = "https://api.github.com"
-COUNT_POLL_S = 15.0  # GitHub's download count can lag the download
-COUNT_WAIT_S = 180.0
+COUNT_POLL_S = 60.0  # GitHub's download count lags the download by minutes
+COUNT_WAIT_S = 1200.0
 RELEASE_URL = re.compile(
     r"^https://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)/releases/download/"
     r"(?P<tag>[^/]+)/(?P<name>[^/]+)$"

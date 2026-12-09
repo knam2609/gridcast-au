@@ -136,13 +136,14 @@ def test_branch_head_reads_the_commit() -> None:
 def test_count_after_waits_for_github_to_count_the_download() -> None:
     counts = iter([4, 4, 5])
     slept: list[float] = []
-    assert pc.count_after(lambda: next(counts), 4, sleep=slept.append) == (5, 30.0)
-    assert slept == [15.0, 15.0]
+    poll = pc.COUNT_POLL_S
+    assert pc.count_after(lambda: next(counts), 4, sleep=slept.append) == (5, 2 * poll)
+    assert slept == [poll, poll]
 
 
 def test_count_after_gives_up_after_the_wait() -> None:
     slept: list[float] = []
-    now, waited = pc.count_after(lambda: 4, 4, wait_s=45.0, sleep=slept.append)
+    now, waited = pc.count_after(lambda: 4, 4, wait_s=45.0, poll_s=15.0, sleep=slept.append)
     assert (now, waited) == (4, 45.0)
     assert len(slept) == 3
 
