@@ -4,13 +4,15 @@
 
 GridCast-AU is a production-style data-science system for Australia's National Electricity Market (NEM). It ingests official AEMO market data and archived weather forecasts into PostgreSQL, checks data quality, and evaluates 24-hour-ahead forecasts of regional **demand** and **wholesale spot price** with a leakage-safe, walk-forward backtest.
 
+**Try it:** the [public dashboard](https://gridcast-au.streamlit.app) replays 8 two-day windows of the archive from a recorded snapshot, with no setup.
+
 > **Status: milestones 1–6 of 7 are complete.**
 > - Milestone 1 delivered a reproducible Victorian data pipeline and correctly evaluated baseline forecasts for demand and price.
 > - Milestone 2 added weather-aware machine-learning forecasts of **demand**. They were judged against success criteria written before any result existed, compared with AEMO's own forecasts, and scored once on a holdout year that was set aside before the model was built.
 > - Milestone 3 added **prediction intervals** for demand: conformalised quantile regression on the milestone-2 model. They were judged against pre-registered criteria, compared with AEMO's probabilistic forecasts, and scored once on the same holdout year.
 > - Milestone 4 added **market anomaly detection** with a stated false-alarm rate and fact-only evidence for every alert, **SHAP explanations** of the milestone-2 demand model, and a descriptive analysis of when high and negative prices occur. The detectors were frozen before their development run. A disclosed revision of two detectors followed, and both versions were scored once on the holdout year.
 > - Milestone 5 serves these results through a read-only **HTTP API**: the demand forecasts with their prediction intervals, the price baselines, the actuals and the anomaly events. On request it rebuilds any demand forecast from the stored model and explains it. Criteria written before any API code existed check that every value it serves equals the stored one exactly.
-> - Milestone 6 is a **dashboard** that replays the archive as of any moment, through the API only: what was known then, with what happened afterwards in a separately labelled hindsight layer. A public snapshot, recorded from the API and checked equal to it, lets anyone open it without the stack. Criteria written before any dashboard code existed check that every value it draws equals the API's. The public app is **not deployed yet**.
+> - Milestone 6 is a **dashboard** that replays the archive as of any moment, through the API only: what was known then, with what happened afterwards in a separately labelled hindsight layer. A public snapshot, recorded from the API and checked equal to it, lets anyone open it without the stack. Criteria written before any dashboard code existed check that every value it draws equals the API's. The public app is **live** at [gridcast-au.streamlit.app](https://gridcast-au.streamlit.app).
 > - A price model and live data are **not built yet**; the sections below say so explicitly.
 >
 > Every number in this README comes from a generated report:
@@ -27,6 +29,7 @@ GridCast-AU is a production-style data-science system for Australia's National E
 > - [`reports/m4_explainability.md`](reports/m4_explainability.md) and [`reports/m4_explainability_holdout.md`](reports/m4_explainability_holdout.md): SHAP and price associations, development and holdout.
 > - [`reports/m5_api.md`](reports/m5_api.md): the API's parity, latency and contract checks.
 > - [`reports/m6_dashboard.md`](reports/m6_dashboard.md): the dashboard's fidelity, snapshot parity, no-hindsight, disclosure and failure checks.
+> - [`reports/figures/m6_public_app.json`](reports/figures/m6_public_app.json): one check of the deployed public app (reported only).
 
 ---
 
@@ -126,7 +129,7 @@ flowchart LR
 | Explanations | `explainability/`: TreeSHAP of the stored milestone-2 boosters behind the E1 reproduction gate, the whole-forecast decomposition, and the price associations |
 | Serving | `serving/`: `gridcast publish` loads the scored forecasts, the rearranged intervals and the price baselines into Postgres (binary COPY, migration `0009`). It reads every row back against its parquet source and records each publication |
 | API | `api/`: FastAPI on uvicorn with typed pydantic responses and a read-only engine. Recompute and explain run through milestone 2's and milestone 4's own code. The OpenAPI contract is committed (`docs/openapi.json`), and `api-verify` checks the container (`Dockerfile`, Compose service `api`) |
-| Dashboard | `src/gridcast/dashboard/`: Streamlit + Plotly pages that read the API and nothing else. The package imports nothing else from the project, and the public app installs only `dashboard/requirements.txt`. The replay rules are in `asof.py`. `showcase/` holds the snapshot's window rule and exporter, the V1–V5 verifier and the screenshots |
+| Dashboard | `src/gridcast/dashboard/`: Streamlit + Plotly pages that read the API and nothing else. The package imports nothing else from the project, and the public app installs only `dashboard/requirements.txt`. The replay rules are in `asof.py`. `showcase/` holds the snapshot's window rule and exporter, the V1–V5 verifier, the screenshots and the check of the deployed app |
 | Tooling | uv, Python 3.12, ruff, mypy, pytest + hypothesis, structlog, typer CLI, LightGBM, scikit-learn, FastAPI, httpx, Streamlit, Plotly, Playwright (screenshots only) |
 
 The schema keys every table by `region_id`, so adding another NEM region is a configuration change (`configs/base.yaml`), not a migration.
@@ -414,7 +417,7 @@ The screenshots come from `make dashboard-screenshots`, which serves the app fro
 
 **Two ways to run it.**
 - **Locally, against the API.** `make dashboard-up` starts the API, then the dashboard on http://127.0.0.1:8501. Any moment from August 2023 to September 2026 can be replayed, and explanations are computed on request.
-- **From the public snapshot**, without the API or the database. The public app (Streamlit Community Cloud) is **not deployed yet**. It reads a snapshot published as a GitHub Release asset. Until that release exists, run it from the file: `GRIDCAST_DASHBOARD_SOURCE=snapshot GRIDCAST_DASHBOARD_SNAPSHOT=<the file> uv run streamlit run dashboard/streamlit_app.py`.
+- **From the public snapshot**, without the API or the database. The public app, [gridcast-au.streamlit.app](https://gridcast-au.streamlit.app), runs on Streamlit Community Cloud from `main`. It downloads the snapshot from the [`m6-snapshot`](https://github.com/knam2609/gridcast-au/releases/tag/m6-snapshot) release and refuses it unless its SHA-256 is the one `dashboard/snapshot.json` records. To run it from a downloaded copy instead: `GRIDCAST_DASHBOARD_SOURCE=snapshot GRIDCAST_DASHBOARD_SNAPSHOT=<the file> uv run streamlit run dashboard/streamlit_app.py`.
 
 **The public snapshot.**
 - **What it holds:** 4,611 API responses (134.6 MB), recorded from the clean API image of `1136a82`. Those are every response the pages can ask for at any moment of 8 two-day windows, with explanations at every lead, plus all 1,127 v2 events.
@@ -472,9 +475,14 @@ From [`reports/m6_dashboard.md`](reports/m6_dashboard.md): the first verificatio
 
 - **The public snapshot is the API, byte for byte.** Every one of the 4,611 recorded responses was requested again from the live API. All were equal, and all were byte-identical. The snapshot was recorded from the API at `1136a82`, the verification ran it at `1ce85c9`, and the gate showed that only files the API never imports had changed in between.
 - **Nothing is drawn from after *t*, outside the hindsight layer.** This held at all 5,414 page states, and in all 221,184 explanation figures.
-- **Every failure is a message, not a traceback.** That held against a closed port, against 404 and 422 from the real API, against 500 from a stub (the API never answers 500 to user input), and against the API restarted without its model files. In the last case the stored views still drew, and the explanation showed the API's reason. A snapshot with one byte changed was refused, both as a local file and as a download (from a mock server, since the release is not published yet).
+- **Every failure is a message, not a traceback.** That held against a closed port, against 404 and 422 from the real API, against 500 from a stub (the API never answers 500 to user input), and against the API restarted without its model files. In the last case the stored views still drew, and the explanation showed the API's reason. A snapshot with one byte changed was refused, both as a local file and as a download (from a mock server: the release was not published yet).
 - **Pages draw fast, except a live explanation.** The median page run took 0.058–0.109 s. A live explanation, the first time an issue time is shown, waits for the API's all-lead explain request (p95 497.8 ms in L).
 - **The pages were judged on the host, not in the dashboard container.** They ran under Streamlit's `AppTest`, with the same pinned Streamlit as the image. The container holds only what the public app installs, so the checks cannot run inside it. It had to be healthy, and the clean image of the same commit.
+
+**The deployed app, checked once (reported only, not a criterion).** `make dashboard-check-public` opened the public app in a fresh headless Chrome, after a reboot of the app and with no visit in between, and then each page from the sidebar. [`reports/figures/m6_public_app.json`](reports/figures/m6_public_app.json) records the visit.
+- **It loads the recorded snapshot.** The app opens only the file whose SHA-256 `dashboard/snapshot.json` records, and GitHub's own digest of the release asset is that SHA-256 (`dd0fa727a888…`).
+- **All four pages drew**, with no error, warning or exception. The app opened on window 4 (the holdout's median-error day) at 00:00 NEM on Sat 11 Apr 2026, as designed.
+- **The first page drew 5.9 s after the visit began, the snapshot's download included.** GitHub's download count of the asset rose from 6 to 7 within 420 s of the visit (GitHub shows downloads minutes late), and no other download is known in that time. Each page after it took 1.8–1.9 s.
 
 ### The API: parity, latency and contract (milestone 5)
 
@@ -732,7 +740,7 @@ These M1 numbers cover a longer period than M2's development period, which start
   - The API serves their demand and price forecasts. It answers their explanation with 404 ("no stored forecast … to explain"), so the page shows that and offers no lead.
   - This is why L holds 198 seeded explanation leads for 200 moments. The report's "Warnings shown" section, added after the run and disclosed, says so.
 - **The charts show the point forecast outside its own 50% interval.** This is CQR's doing (see the API's failure cases), and the forecast explorer carries a note saying so. On window 2's day the forecast line runs below its 50% band from late morning to mid-afternoon, as the screenshot shows.
-- **The public app downloads 134.6 MB at a cold start.** Community Cloud puts idle apps to sleep, so a visitor may wait for the download. Its time is not measured yet; it will be reported (not judged) once the app is deployed.
+- **The public app downloads 134.6 MB at a fresh start.** After a reboot, the first page drew in 5.9 s, the download included (see Results). That is one visit from one browser. An earlier check after a reboot took 11.2 s to the first page; GitHub had not yet counted downloads when it stopped waiting, so its record (in commit `ff6af05`) cannot show whether it downloaded. A wake from sleep was not measured: Community Cloud puts idle apps to sleep, and a visitor then wakes the app and waits for it to boot before the download begins.
 
 ### The API (milestone 5)
 
@@ -946,6 +954,7 @@ make dashboard-snapshot    # M6: record the public snapshot from the API contain
 make dashboard-verify      # M6: V1–V5 against both containers and the snapshot (~40 min); restarts the API without its model files, then restores it
 make report-m6             # M6: reports/m6_dashboard.md from every stored verification run
 make dashboard-screenshots # M6: the README's screenshots from the snapshot file (Playwright and Google Chrome)
+make dashboard-check-public # M6: visit the deployed public app once (reported only) → reports/figures/m6_public_app.json; after a "Reboot app", it times a fresh start
 make dashboard-down        # M6: stop the dashboard container
 ```
 
