@@ -2,6 +2,12 @@
 
 Read this, then [`m6_plan.md`](m6_plan.md). For the M5 history, see [`m5_handoff.md`](m5_handoff.md) and [`m5_plan.md`](m5_plan.md).
 
+> **Update, 2026-12-12 (M6 merged and deployed; the public app checked; branch `m6-public-app`, local, not pushed):**
+> - **Merged:** PR #6 into `main` as `f0b7b63` (2026-12-08), with a merge commit; the remote branch `m6-dashboard` is kept. The user published the release `m6-snapshot` and deployed https://gridcast-au.streamlit.app from `main`.
+> - **The check of the deployed app:** `make dashboard-check-public` (`98dd6e4`, wait fixed in `d920166`). After a reboot, the first page drew in 5.9 s with the download included, and the four pages drew with no problem (`a18c78b`, `reports/figures/m6_public_app.json`). README link and results: `4826c9c`. Plan §4, step 6 has the details, including the first run whose download is unknown.
+> - **Keep in mind:** GitHub shows a release download 5–10 minutes late. Rerun the check only after a "Reboot app" with no visit in between, or it times a warm app. A merge into `main` redeploys the app; the snapshot and its hash are unchanged.
+> - **Next, only when the user asks:** push `m6-public-app`, open the PR, and merge it with a merge commit; fast-forward local `main`. Then M7 (live data and monitoring), starting with a question round.
+
 > **Update, 2026-12-07 (step 6 done; M6 complete, local, not pushed; on `m6-dashboard`):** 6a code `d54bbaf`, 6b screenshots `474af3a`, 6c README `88f2e41`. 888 unit tests pass, and ruff and mypy pass.
 > - **What exists:** `gridcast dashboard-screenshots` / `make dashboard-screenshots` (needs Google Chrome; about 10 s); `.streamlit/config.toml` at the root; `reports/figures/m6_*.png` with `m6_screenshots.json`; the README's M6 sections.
 > - **Re-asked while building:** the evolution screenshot's target. The default target (00:30) did not show window 2's miss, so the user chose the target with the largest miss, by rule (13:00 NEM, 3,388.8 MW).
