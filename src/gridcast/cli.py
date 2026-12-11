@@ -1762,6 +1762,37 @@ def dashboard_screenshots() -> None:
         typer.echo(f"wrote {path.relative_to(PROJECT_ROOT)}")
 
 
+@app.command("dashboard-check-public")
+def dashboard_check_public() -> None:
+    """M6 follow-up: visit the deployed public app once (reported only) and write
+    reports/figures/m6_public_app.json: the snapshot it must load, whether the visit made it
+    download the file, the seconds waited, and what the four pages showed. Run it after a
+    "Reboot app" with no visit in between to time a fresh start. Needs Google Chrome.
+    Exit 1, after writing, if a page shows a problem or the release's digest differs."""
+    import json
+
+    from gridcast.config import PROJECT_ROOT
+    from gridcast.dashboard.snapshot import SnapshotRecord
+    from gridcast.provenance import git_sha
+    from gridcast.showcase.public import RECORD, CheckError, findings, run
+
+    code = git_sha()
+    record = SnapshotRecord.load(PROJECT_ROOT / load_config().dashboard.snapshot.record)
+    try:
+        rec = run(record, code, progress=typer.echo)
+    except CheckError as exc:
+        typer.echo(f"the check could not run, nothing written: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    path = PROJECT_ROOT / "reports" / "figures" / RECORD
+    path.write_text(json.dumps(rec, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    typer.echo(f"wrote {path.relative_to(PROJECT_ROOT)}")
+    problems = findings(rec)
+    for line in problems:
+        typer.echo(f"finding: {line}", err=True)
+    if problems:
+        raise typer.Exit(code=1)
+
+
 @app.command("feature-catalogue")
 def feature_catalogue() -> None:
     """Write docs/feature_catalogue.md from the feature catalogue in code (no database)."""

@@ -286,6 +286,12 @@ Windows are chosen in this order. A candidate whose window shares an issue time 
      - **Informal check before deploying:** a fresh Python 3.12 environment with only `dashboard/requirements.txt`, run from the repository root as Community Cloud runs it, with only `GRIDCAST_DASHBOARD_SNAPSHOT` set. The app opened on window 4 at 00:00 NEM on 11 Apr 2026, and all four pages drew with no error, warning or "Deploy" button. The download itself stays untested until the release exists.
      - **The no-change gate now refuses** a `dashboard-verify` rerun against this snapshot, because `README.md` changed (as agreed).
    - Then, only when the user asks: push, the PR and merge; the release with the snapshot; the Community Cloud deployment (the user's login).
+   - **Done after the merge (2026-12-08 to 2026-12-12, branch `m6-public-app`).** M6 was merged into `main` (PR #6, `f0b7b63`). The user published the release `m6-snapshot` and deployed the app at https://gridcast-au.streamlit.app from `main`.
+     - **Question round (2026-12-10):** the plan wanted the start time reported, and only a warm load could be measured. The user chose a committed check, run after a "Reboot app" with no visit in between, over leaving the start time unmeasured.
+     - **The check** (`98dd6e4`): `gridcast dashboard-check-public` / `make dashboard-check-public` writes `reports/figures/m6_public_app.json`. It records GitHub's digest of the asset beside the recorded SHA-256, the asset's download count before and after the visit, the seconds to the health check, the first page and each page, and any error, warning or exception. Reported only; it exits non-zero on a finding.
+     - **First run** (`ff6af05`): the first page drew in 11.2 s, but the download count did not rise within the 3-minute wait. A direct download of the asset (mine, as a test) also took 5–10 minutes to show. So the wait became 20 minutes (`d920166`), and the user rebooted the app again.
+     - **Second run** (`a18c78b`): the count rose from 6 to 7, so the start included the download. The first page drew in 5.9 s, each page in 1.8–1.9 s, with no problem, and GitHub's digest is the recorded SHA-256. A wake from sleep is not measured.
+     - **README** (`4826c9c`): the link (under the introduction and in the status), how the app gets its snapshot, the check in Results, and the start time in the failure cases with the earlier 11.2 s run. A script checked every added number against the two records.
 
 ## 5. New dependencies and compute
 

@@ -1,0 +1,71 @@
+{
+  "generated_by": "gridcast dashboard-check-public",
+  "reported_only": true,
+  "code": "d920166c1bd016100d09d9c49d6af46dc753895a",
+  "checked_at": "2026-12-11T14:12:23.469912Z",
+  "app": "https://gridcast-au.streamlit.app",
+  "main_head": "f0b7b634fe8d4960c81fb97635ceffa1b74e127c",
+  "snapshot": {
+    "url": "https://github.com/knam2609/gridcast-au/releases/download/m6-snapshot/gridcast-snapshot-dd0fa727a888.zip",
+    "sha256_required": "dd0fa727a88873513c8f073914234e8e4eba81c192f1c5f7a857722ba8d196c1",
+    "bytes": 134570197,
+    "github_digest": "sha256:dd0fa727a88873513c8f073914234e8e4eba81c192f1c5f7a857722ba8d196c1",
+    "github_size": 134570197,
+    "github_digest_equal": true
+  },
+  "download_count": {
+    "before": 6,
+    "after": 7,
+    "after_wait_s": 420.0,
+    "rose": true
+  },
+  "seconds": {
+    "health": 0.3,
+    "first_page": 5.9
+  },
+  "opened": {
+    "url": "https://gridcast-au.streamlit.app/~/+/?t=2026-04-10T14%3A00%3A00Z",
+    "t": "2026-04-10T14:00:00Z",
+    "window": "Window 4 of 8: Holdout · median-error day · Sat 11 Apr 2026.",
+    "t_nem": "t = 00:00 Sat 11 Apr 2026 NEM"
+  },
+  "snapshot_note": "Public snapshot: 8 two-day windows, picked by a fixed rule (docs/m6_snapshot_windows.md) that includes each split's worst-forecast day, with every response their moments need, and all 1,127 v2 anomaly events. Recorded from the API at commit 1136a82f20cd on 30 Nov 2026 14:59 UTC (4,611 responses). A recording, not a service: nothing is recomputed.",
+  "snapshot_note_names_export": true,
+  "pages": [
+    {
+      "title": "Forecast explorer",
+      "path": "/~/+/",
+      "expected_path": "/~/+/",
+      "seconds": 1.8,
+      "charts": 6,
+      "problems": []
+    },
+    {
+      "title": "Anomaly browser",
+      "path": "/~/+/anomalies",
+      "expected_path": "/~/+/anomalies",
+      "seconds": 1.9,
+      "charts": 3,
+      "problems": []
+    },
+    {
+      "title": "Forecast explanation",
+      "path": "/~/+/explain",
+      "expected_path": "/~/+/explain",
+      "seconds": 1.9,
+      "charts": 3,
+      "problems": []
+    },
+    {
+      "title": "Evolution and scorecard",
+      "path": "/~/+/evolution",
+      "expected_path": "/~/+/evolution",
+      "seconds": 1.9,
+      "charts": 3,
+      "problems": []
+    }
+  ],
+  "problems": 0,
+  "pages_without_charts": [],
+  "pages_off_path": []
+}
