@@ -2,6 +2,8 @@
 
 Read this, then [`m6_plan.md`](m6_plan.md). For the M5 history, see [`m5_handoff.md`](m5_handoff.md) and [`m5_plan.md`](m5_plan.md).
 
+> **Update, 2026-12-13 (M6 closed, M7 started):** the note below says `m6-public-app` is "local, not pushed", but it was written before the push. **The public-app follow-up was pushed and merged into `main` on 2026-12-12** (merge commit: PR #7 → `06bac23`). The remote branch `m6-public-app` is kept. M7 continues on `m7-live-monitoring`, branched from `main`; start from [`m7_handoff.md`](m7_handoff.md).
+
 > **Update, 2026-12-12 (M6 merged and deployed; the public app checked; branch `m6-public-app`, local, not pushed):**
 > - **Merged:** PR #6 into `main` as `f0b7b63` (2026-12-08), with a merge commit; the remote branch `m6-dashboard` is kept. The user published the release `m6-snapshot` and deployed https://gridcast-au.streamlit.app from `main`.
 > - **The check of the deployed app:** `make dashboard-check-public` (`98dd6e4`, wait fixed in `d920166`). After a reboot, the first page drew in 5.9 s with the download included, and the four pages drew with no problem (`a18c78b`, `reports/figures/m6_public_app.json`). README link and results: `4826c9c`. Plan §4, step 6 has the details, including the first run whose download is unknown.

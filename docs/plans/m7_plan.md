@@ -1,0 +1,207 @@
+# Milestone 7 plan: live data and monitoring
+
+**Goal:** run the frozen milestone 2–4 recipes on new data as a service on this Mac, and watch them:
+- every 30 minutes, ingest NEM dispatch data and GFS weather forecasts as they are published, issue the LightGBM C demand forecast with its CQR intervals and the price baselines, score the v2 anomaly detectors, and publish all of it through the M5 API and the M6 dashboard;
+- retrain on the frozen quarterly schedule;
+- monitor the feeds, the pipeline, accuracy, interval coverage, the alert rate and input drift, with alarms in the dashboard, the logs and macOS notifications;
+- judge the post-holdout period (issue times 1 Oct 2026 → 28 Feb 2027) once, against criteria fixed now.
+
+**Status:** planned 2026-12-13 after three question rounds with the user, on branch `m7-live-monitoring` from `main` at `06bac23` (M1–M6 merged, the public-app follow-up included). The user chose every recommendation except one: alarms also go to macOS notifications. The criteria in §3 were fixed before any post-holdout forecast existed. Local, not pushed.
+
+## 1. Decisions (agreed 2026-12-13)
+
+| Topic | Decision |
+|---|---|
+| Scope | **The full stack live:** LightGBM C, its CQR intervals as M5 serves them (rearranged), the price baselines and the v2 anomaly detectors. Published to the serving tables, so the API and the dashboard show them. The recipes stay frozen, and retrains follow the frozen quarterly schedule |
+| Where | **This Mac, in Compose:** a `live` worker service beside Postgres and the API, with data on the SSD. Gaps when the Mac, Docker or the SSD is off are recorded, not hidden |
+| Period | **Backfill from 1 Oct 2026** with the same code the live worker runs, then live. The judged period P is issue times **1 Oct 2026 00:00 → 28 Feb 2027 23:30 NEM** (7,248 issue times): spring and summer, and the 2027-02-01 retrain |
+| Judging | **Pre-registered, judged once,** like the M2–M4 holdouts. The judgment runs **once AEMO's MMSDM archive for February 2027 is published** (expected mid to late March 2027), so the actuals come from AEMO's official archive. Monitoring keeps reporting after it |
+| Accuracy criteria | **M2–M4's, re-applied** on P: S1, S2, U1, U2, A1 (§3). They compare with baselines in the same period, so the season mix does not bias them. The holdout's level is reported beside them |
+| Operational criteria | Parity with a batch rerun, continuity with the holdout, no look-ahead, **≥ 95% of issue times published within 10 minutes, every issue time counting** (outages included), alarms that fire on injected faults, and one judgment (§3) |
+| Burn-in | **The first 7 days live** are a shakedown: their timeliness is reported, not judged. The clock's start date is written into this plan before the burn-in ends |
+| Monitors | Feeds and pipeline; forecast accuracy and interval coverage; the v2 alert rate; input drift (reported only) |
+| Alarms | A Monitoring page in the local dashboard, structured logs, `make monitor-status`, **and macOS notifications** from a host-side watcher. The user chose this over the recommended page and logs only |
+| Retrains | **Automatic, on schedule** (next 2027-02-01, inside P), with the frozen recipe, once the data checks for the previous month pass. Until the new models are ready, the previous quarter's keep serving, and those issue times are labelled |
+| Public view | **The live dashboard stays local** (with the new Monitoring page). After the judgment, a snapshot of the post-holdout period is exported and the user publishes it as a release, as in M6. Nothing is published automatically, and no GitHub token is stored on this Mac |
+
+**Measured or checked during planning (2026-12-13, informal; no post-holdout demand, price or forecast was looked at):**
+- **NEMWeb.** `MMSDM_2026_10` is published; `MMSDM_2026_11` returns 404. The daily archive (`Reports/Archive/DispatchIS_Reports/`) holds the days 2025-12-02 → 2026-12-11. The current reports (`Reports/Current/DispatchIS_Reports/`) held 576 five-minute files (two days). The newest was for the interval ending 13:15 NEM, and it was already listed at 13:13 NEM.
+- **Open-Meteo.** The Previous Runs API returned GFS `temperature_2m`, `_previous_day1` and `_previous_day2` at the Melbourne site for 12–14 Dec 2026 (12 values were printed). For hours whose day-1 run could not have been published yet, `_previous_day1` equalled the latest forecast. Step 1 checks this (§6).
+- **Models.** The frozen recipe's last retrain is 2026-08-01, the last one the holdout used. The next one, 2026-11-01, is already due. From the logs of the M2 holdout run and of M3's QR holdout run (run 92):
+  - a C fold (LightGBM C and ridge C fitted, then the fold forecast) took 12–29 min per retrain;
+  - a QR fold took 51–67 min for four retrains, and 2.8 h for the fifth (cause not checked).
+- **This Mac.** A desktop on AC power with system sleep disabled, 24 GB of memory and 12 cores. Docker is running, but its VM has **4 GB and 4 CPUs**. The SSD has 846 GB free.
+
+**Added by this plan (for the user's review):**
+- **U1 and U2 judge the served intervals.** M3's headline was CQR before sorting; M5 serves the rearranged row (each pair's bounds sorted so that the levels nest). M7 judges what it serves, and reports the unsorted headline beside it.
+- **Two data layers after the holdout:**
+  - **As received:** NEMWeb's dispatch reports (the daily archive for the backfill, the current reports live) and the GFS rows. Each row is stamped with when it was stored, and is never overwritten: a database trigger refuses updates and deletes of post-holdout rows. October 2026 is backfilled from the daily archive too, so the whole period has one source.
+  - **Official:** MMSDM's months for the period, in a separate table. They give the actuals at the judgment and the revision report.
+- **A weather row is stored only once its run is usable** (its `available_at` under the frozen 6-hour rule is no later than the fetch). A value the API fills in for a run not yet published is therefore never stored. A later refetch that differs is a revision, which is reported.
+- **Monitoring shows accuracy before the judgment.** Nothing can be tuned on it, because the recipes are frozen. Any code change after go-live is listed with its date and whether it changed an output; O1 shows whether it did.
+- **The judgment is locked,** like the M2–M4 holdouts: `gridcast evaluate-post-holdout` refuses to run a second time.
+- **The alarm thresholds come from the holdout's stored outputs** (data already seen). They are fixed in the config before go-live (§2.5).
+- **A live retrain starts after its data is complete,** so for an hour or more after each retrain date the previous models keep serving. The backtests switched models exactly at the retrain date. The issue times served by the older models are labelled and counted in the report. The backfill switches at the date, as the backtests did.
+
+## 2. Design
+
+### 2.1 The cycle
+
+The worker runs on NEM time (UTC+10, no daylight saving), as AEMO does.
+
+- **Every 5 minutes** it fetches the new dispatch report files from NEMWeb's current reports. Demand, price, the M4 supply columns (wind, solar, UIGF, dispatchable, battery) and the price flags go into the as-received layer.
+- **At each issue time *o*** (:00 and :30), once the interval ending at *o* is stored:
+  1. fetch the GFS rows of any run that has become usable;
+  2. build the features from the as-received rows stored so far, through the frozen milestone 2 code;
+  3. forecast with LightGBM C (four lead bands) and the six QR quantiles, compute the CQR intervals and rearrange them, and compute the price baselines;
+  4. publish everything for *o*, read it back bit-exactly, and record the cycle: start, publication time, the latest `loaded_at` among its inputs, and the models that served it.
+- **The anomaly detectors** score each new 5-minute interval with the frozen v2 recipe. Whether they run every 5 minutes or once per issue time is decided in step 1, from a measurement. Alert latency is reported only.
+- **Rerun or incremental?** The frozen CQR and the v2 detectors are written as streams over the whole history, from 2022. Step 1 measures a whole rerun at today's length. If it fits comfortably inside the 10-minute budget, every cycle reruns the frozen code. If not, an incremental driver carries their state forward, built from the frozen functions and tested equal to the batch run. Either way, O1 judges the result.
+- **After downtime,** the worker catches up the missed issue times in order. It uses the current reports, which hold about two days, or else the daily archive, which is published the day after. Each caught-up forecast still uses only the data available at its issue time (§2.2), but it counts as late for O4.
+
+### 2.2 Data layers (migration 0010)
+
+- **As received** (`market_intervals`, `generation_intervals` and `weather_forecasts`, from 1 Oct 2026 NEM):
+  - each ingestion records its source (`nemweb_daily`, `nemweb_current` or `open_meteo_live`) in `ingestion_runs`, and each row its `loaded_at`;
+  - a trigger refuses any update or delete of these rows.
+  - The live and backfill feature inputs are these rows, filtered at each cycle to those stored by then. The filtering is done in new code, since the frozen loader cannot filter, and a test shows it gives the frozen loader's result on pre-holdout data.
+- **Official** (`market_official`, `generation_official`): MMSDM's monthly files for Oct 2026 → Feb 2027, loaded when each month is published. Milestone 1's MMSDM ingestion is guarded so that it can no longer replace post-holdout rows of the as-received layer.
+- **Run records:** `live_cycles` (one row per issue time attempt) and `monitor_alarms` (one row per alarm: kind, opened, closed, detail, when notified).
+- **Data checks:** milestone 1's checks run on the as-received layer, plus a revision check (as received against official) once an official month is loaded.
+
+### 2.3 Models and the continuation
+
+- **Point (C) and QR:** the 2026-08-01 retrain is refitted with the frozen recipe. Its fit records and its forecasts for the Aug–Sep 2026 issue times must equal those stored by `holdout_main` (C) and run 92 (QR) exactly. Then the 2026-11-01 retrain is fitted on the as-received layer and stored as a new batch. Later retrains are added to the same batch by the worker.
+- **CQR and v2:** a continuous run from the first issue time. Its part up to 30 Sep 2026 must equal the stored holdout outputs exactly: the interval batch of M3's step 6b, and run 108 for v2.
+- These checks are O2. Until they pass, no post-holdout forecast is published.
+- **Where retrains run** is decided in step 1. A retrain inside the 4 GB, 4-CPU Docker VM may run out of memory or take far longer than on the host. If so, the options are re-asked: raise Docker Desktop's limits (the user's setting), or run retrains as a host job that the worker waits for.
+
+### 2.4 Serving
+
+- **A third split, `post`,** in the serving tables and the API: issue times from 1 Oct 2026, appended at each cycle with milestone 5's bit-exact read-back. `/v1/meta` lists the split. The scorecard shows no post-holdout metric before the judgment.
+- **Monitoring endpoints** (`/v1/monitor/…`) serve the cycles, the alarms and the rolling numbers of §2.5. The dashboard draws only what the API serves, as in M6.
+- **The dashboard:** the local app opens at the newest issue time, and a fifth page, Monitoring, shows the feeds, the cycles, the alarms, the rolling accuracy and coverage, the alert rate and the drift.
+- **The public app is unchanged** until step 8.
+
+### 2.5 Monitoring and alarms
+
+Every rule and threshold below is fixed in `configs/base.yaml` before go-live.
+
+| Alarm | Fires when | Checked |
+|---|---|---|
+| `dispatch_stale` | The newest stored dispatch interval is more than 15 min old | every 5 min |
+| `weather_stale` | The newest usable GFS run is more than 12 h old (two runs missed) | every 5 min |
+| `issue_late` | An issue time is not published 10 min after it | every 5 min |
+| `cycle_failed` | A cycle raised an error | every cycle |
+| `retrain_overdue`, `retrain_failed` | A retrain has not finished 6 h after its date, or failed | every 5 min |
+| `worker_silent` | No cycle record for 15 min, or the database is unreachable (raised by the host watcher) | every minute, on the host |
+| `accuracy` | C's rolling 7-day pooled MAE is above the 95th percentile of the holdout's rolling 7-day MAE | daily |
+| `coverage` | The served 80% interval's rolling 7-day coverage is outside the 2.5th–97.5th percentiles of the holdout's | daily |
+| `alert_rate` | For a calibrated v2 detector, the rolling 28-day share of p ≤ 0.01 is outside A1's band [0.5%, 2%] | daily |
+| `drift` | A monitored input's PSI (the last 7 days against the serving retrain's training window) is at least 0.25 (reported only; informational) | daily |
+
+- **The host watcher** is a launchd agent that runs `gridcast monitor-notify` every minute. It reads new and closed alarms from Postgres (127.0.0.1) and posts a macOS notification for each through `osascript`. It raises `worker_silent` itself, so a stopped Docker still notifies. If the Mac is off, nothing can notify, and the gap is recorded afterwards. The user installs the agent (`make notify-install`), because it changes their login items.
+- **`make monitor-status`** prints the open alarms, the last cycles and the feeds' ages.
+
+### 2.6 The judgment
+
+Once MMSDM February 2027 is published:
+1. load the official months Oct 2026 → Feb 2027, and AEMO's all-runs forecast archives for the benchmark;
+2. run `gridcast evaluate-post-holdout` once (locked). It runs O1's batch rerun, collects O2–O5 from their stored records, and scores S1, S2, U1, U2 and A1;
+3. write `reports/m7_live.md` with `gridcast report-m7`.
+
+## 3. Success criteria (pre-registered)
+
+**Sets:**
+- **P**, the judged period: issue times 1 Oct 2026 00:00 → 28 Feb 2027 23:30 NEM, backfill and live.
+- **L**, the live part: issue times in P from the first live cycle on.
+- **K**, the clock: issue times in L from the clock start (written here before the burn-in ends) on.
+
+**Pairs scored:** every (issue time in P, lead) pair whose target has an official actual (MMSDM Oct 2026 → Feb 2027 as loaded), on the common mask of the models compared. The pairs left out, whose targets fall in March 2027, are counted in the report.
+
+| Id | Criterion | Pass if |
+|---|---|---|
+| **O1** | Parity | For every issue time in L, the published point forecast, intervals and price baselines, and the v2 scores, p-values, tiers and events of the intervals scored live, equal a batch rerun at the judgment on the as-received rows stored by each publication time. Exactly: the same float bits, missing in the same places |
+| **O2** | Continuity | Before any post-holdout forecast is published, the refitted 2026-08-01 retrain reproduces `holdout_main`'s C fit records and Aug–Sep 2026 forecasts, and run 92's QR ones, exactly; and the continuous CQR and v2 runs equal the stored holdout outputs up to 30 Sep 2026 exactly |
+| **O3** | No look-ahead | For every issue time in P, every input used ended by the issue time (market data) or was available by it (weather `available_at`). In L, every input was also stored before the publication. Every milestone 2–4 leakage property test passes (run by the report) |
+| **O4** | On time | At least 95% of the issue times in K have their forecast (point, intervals and price baselines) published within 10 minutes. An issue time published late or never, for any reason, counts as late |
+| **O5** | Alarms work | Each alarm of §2.5 fires on its injected fault within its stated delay; the feed and pipeline alarms stay silent on a clean replay; a test alarm reaches the watcher's notification command. Run once before go-live (`gridcast monitor-selftest`) |
+| **O6** | Judged once | P is judged by a single `gridcast evaluate-post-holdout` run, and the command refuses to run again |
+| **S1** | As M2, on P | MAE_C(h) < min over M2's baselines of MAE(h), for every h ∈ [24, 288] |
+| **S2** | As M2, on P | pooled MAE_C < mean over h of (min over baselines of MAE(h)) |
+| **U1** | As M3, on P, the served intervals | pooled 80% coverage ∈ [78%, 82%] |
+| **U2** | As M3, on P, the served intervals | coverage(h) ∈ [75%, 85%] for every h ∈ [1, 288] |
+| **A1** | As M4, v2, on P | for every calibrated detector, the share of scored 5-minute intervals in P's days with p ≤ 0.01 lies in [0.5%, 2%], and with p ≤ 0.001 in [0.05%, 0.2%] (12 checks) |
+
+### 3.1 Reporting rules
+
+- The judgment and report commands are committed, with tests on synthetic data, before the judgment runs. Every number in the README comes from `reports/m7_live.md` and the earlier reports.
+- **Reported only:**
+  - the holdout's level beside each accuracy criterion; the unsorted CQR headline; U3 (sharpness against the baseline intervals);
+  - the AEMO benchmark (pre-dispatch and 5-minute pre-dispatch) on P;
+  - revisions (as received against official; weather refetched at the judgment);
+  - input drift; cycle durations (p50/p95/max); downtime spans; the burn-in's timeliness; alert latency; the issue times served by the previous quarter's models;
+  - the events of P with their evidence (A4's check) and E1's gate results;
+  - any code change after go-live, with its date and whether it changed an output.
+- If a criterion fails, the report says so. Nothing is re-run to change a verdict: a fixed bug is shown beside the first result, as in M5 and M6.
+
+### 3.2 What the criteria do not cover
+
+- The correctness of AEMO's or Open-Meteo's data beyond the revision report.
+- Price forecasting skill: the price products are baselines.
+- Load, concurrency and security beyond binding to 127.0.0.1.
+- The Mac's uptime, except through O4.
+
+### 3.3 Disclosures written now
+
+- Every M2–M6 disclosure carries over.
+- **Seen during planning:** the NEMWeb listings (file names and counts), and 12 GFS temperatures at the Melbourne site for 12–14 Dec 2026. No post-holdout demand, price, forecast or score.
+- **The criteria re-apply M2–M4's thresholds** unchanged. O4's 10 minutes and 95% come from the design (a cycle can start a minute after its issue time), not from a measurement.
+- **Monitoring shows rolling accuracy before the judgment** (§1).
+- **Live retrains switch models later than the backtests did** (§1).
+
+## 4. Steps (vertical slices; one branch, one commit per logical step)
+
+0. **Plan** (this file, `m7_handoff.md`), and a top note in `m6_handoff.md` that the public-app follow-up is merged.
+1. **Spike** (informal; no post-holdout score). Measure:
+   - a current-report file against the same intervals in the daily archive (equal?);
+   - the weather rule: rows fetched as soon as their run is usable, refetched a day later (equal?);
+   - a whole CQR rerun and a whole v2 rerun at today's length, and one cycle's forecast time;
+   - the memory and time of a C retrain and a QR retrain inside the Docker VM.
+   Then decide rerun or incremental (§2.1), the anomaly cadence, and where retrains run. A question round follows if a measurement changes a decision or an estimate.
+2. **Data:** migration 0010, the as-received loaders (daily archive, current reports, weather by the rule), the official loader and the guard on milestone 1's ingestion, the data checks; the backfill ingestion from 1 Oct 2026 to now.
+3. **The continuation (O2):** the refits and the 2026-11-01 retrain (C and QR), and the continuous CQR and v2 runs, with their reproduction checks. Nothing is scored.
+4. **The live engine and the backfill:** the cycle, publishing to the `post` split, the Compose `live` service and its Make targets, retrain automation; the backfill from 1 Oct 2026 through the same cycle code. API (`post` split, monitoring endpoints, regenerated OpenAPI contract) and dashboard (the Monitoring page).
+5. **Monitoring:** the checks and alarms, the thresholds from the holdout (config), `make monitor-status`, the host watcher (`make notify-install`), and `gridcast monitor-selftest`. Its run (O5) is stored before go-live.
+6. **Go-live:** start the worker; the 7-day burn-in; the clock's start written into this plan and committed before the burn-in ends. The handoff is updated weekly until the judgment.
+7. **The judgment code:** `gridcast evaluate-post-holdout` (with its lock), the official-month and AEMO-benchmark ingestion, `gridcast report-m7`; tests on synthetic data. Committed before the judgment.
+8. **The judgment** (after MMSDM February 2027 is published): one run, `reports/m7_live.md`, the README; then a post-holdout snapshot for the public app, which the user publishes as a release. A question round comes first.
+
+## 5. New dependencies and compute
+
+- **Dependencies:** none expected. The scheduler is a plain Python loop in the worker; the watcher uses launchd and `osascript`.
+- **Compute:**
+  - the backfill: about 3,800 issue times from 1 Oct 2026 to a go-live in late December, at a cycle time measured in step 1;
+  - the 2026-08-01 refit and the 2026-11-01 retrain: on the host, about 12–29 min for C and 1–3 h for QR per retrain, from the holdout logs. Inside the Docker VM, measured in step 1;
+  - each live cycle: measured in step 1; the budget is 10 minutes.
+- **Disk:** small. A day of serving rows is 48 issue times × 288 leads per product, against the 63.4M rows M5 published.
+
+## 6. Risks
+
+- **This Mac's uptime.** Any outage of the Mac, Docker or the SSD (exFAT over USB) counts against O4. A gap longer than the current reports' two days is caught up from the daily archive, a day later.
+- **The Docker VM's 4 GB and 4 CPUs** may not fit a retrain (the last C retrain trained on 8,005,408 rows). Step 1 measures this before anything is built.
+- **Open-Meteo:**
+  - the free tier is for non-commercial use, at up to 10,000 calls a day. A GFS run becomes usable every 6 hours, so the worker fetches about 4 times a day for 5 sites (well under 100 calls with retries);
+  - its archive APIs have been overloaded for over an hour before (2026-11-02). The frozen builder then falls back to the day-2 offset or leaves the pair unforecast, and the effect is reported;
+  - the Previous Runs API fills `_previous_day1` for runs not yet published (seen in planning). The storage rule (§1) keeps those values out; step 1 checks it.
+- **Upstream changes:** a GFS upgrade, or a new version of AEMO's report format, would show as drift or as a parse failure (an alarm).
+- **Daylight saving** began in Victoria on 4 Oct 2026, inside P. The worker runs on NEM time; the calendar features follow local time, as in M2.
+- **The frozen loader** reads the whole series. If that is slow at every cycle, the new filtered loader (§2.2) must reproduce it exactly, which its test checks.
+
+## 7. Out of scope for M7
+
+- A price model and price intervals; C⁺; anomaly v1 live.
+- Retrains outside the frozen schedule (drift is reported only and never triggers one).
+- AEMO's forecasts as model inputs (they stay a benchmark).
+- Cloud hosting, a public API, authentication, and automatic publishing.
+- Regions other than Victoria.
