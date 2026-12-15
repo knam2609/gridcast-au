@@ -13,7 +13,7 @@ All times are UTC unless marked NEM (UTC+10, no daylight saving).
 | Question (plan §4, step 1) | Answer | Consequence |
 |---|---|---|
 | 1. Do the current reports equal the daily archive? | **Yes.** On the whole of 12 Dec 2026 (288 intervals) and on 11 Dec from 14:30 NEM (115), **every column of `market_intervals` and `generation_intervals` is equal**, and the daily archive's inner zips are **byte-identical** to the current files (288 of 288, 115 of 115) | One source for the whole period, as planned |
-| 2. Is a weather row stored by the rule equal to the same row fetched later? | **No.** 2 minutes after the frozen 6-hour mark, the Previous Runs API still served, for each of the three runs checked, the values it fills in before a run is published; 1,836 of 26,280 later comparisons differ, all of them rows first fetched at the mark. The 13 Dec 00Z run had switched 1.5 h after the mark; rows of runs first fetched 4.4 h and 10.4 h after it never changed | The rule cannot store at the mark. The live rule is set after a poll that measures when the API switches (§2) |
+| 2. Is a weather row stored by the rule equal to the same row fetched later? | **No.** At its 6-hour mark, the Previous Runs API still served, for each of seven runs, the values it fills in before a run is published; 2,846 of 31,320 later comparisons differ, all of them rows first fetched at the mark. A 10-minute poll timed four switches at **+6.17 to +8.00 h**; no run changed again afterwards, and `ncep_gfs025`'s metadata never showed a run before the API had switched to it | The rule cannot store at the mark. **Decided (2026-12-15):** live, a run is stored once both GFS domains' metadata list it; the backfill assumes 8 h; a refetch 6 h later alarms on any difference (§6) |
 | 3a. A whole CQR rerun at today's length | **611.8 s** for the three levels in turn, over 55,536 issue times (to 30 Sep 2026); peak memory 5.88 GB. Its development part equals the stored CQR batch exactly | Over the 10-minute budget by itself: **an incremental driver** (plan §2.1's rule) |
 | 3b. A whole v2 rerun | **61.8 s** (9.7 s inputs, 52.1 s detection) over 525,888 intervals; peak memory 5.54 GB. Its development part equals run 106 exactly | Within the time budget: under §2.1's rule, every cycle can rerun it. Its memory exceeds the whole Docker VM |
 | 3c. One cycle's forecast | **4.5 s** warm (8.1 s cold): the feature context 0.6 s, weather and builder 3.2 s, C and QR well under 1 s; peak memory 1.74 GB. C equals `holdout_main`'s stored forecast bit for bit | Small next to the budget |
@@ -47,42 +47,71 @@ The daily archive is a zip of the five-minute zips: 288 inner zips, 115 of them 
 
 ## 2. The weather storage rule
 
-[`weather_rule.py`](../scripts/spikes/m7/weather_rule.py) `fetch` took a snapshot of the five sites (every frozen variable, both offsets, valid dates two days back to two days ahead) on 13 Dec 2026 at 04:20, then just after each GFS run became usable under the frozen 6-hour rule: 06:02, 07:30, 12:02, 18:02 and 14 Dec 00:02. `compare` takes, per (site, offset, valid hour, variable), the value of the first snapshot in which the row was usable (`available_at` no later than the fetch) and compares it with every later snapshot. The results below are from these six snapshots; a seventh, on 14 Dec at 06:02, is added when it exists.
+[`weather_rule.py`](../scripts/spikes/m7/weather_rule.py) `fetch` took a snapshot of the five sites (every frozen variable, both offsets, valid dates two days back to two days ahead) on 13 Dec 2026 at 04:20, then just after each GFS run became usable under the frozen 6-hour rule: 06:02, 07:30, 12:02, 18:02, 14 Dec 00:02 and 06:02 (seven snapshots). `compare` takes, per (site, offset, valid hour, variable), the value of the first snapshot in which the row was usable (`available_at` no later than the fetch) and compares it with every later snapshot.
 
-**Rows stored by the rule change later.** 6,480 keys were first stored usable; their 26,280 later comparisons hold 1,836 differences and no missing value:
+**Rows stored by the rule change later.** 6,840 keys were first stored usable; their 31,320 later comparisons hold 2,846 differences and no missing value:
 
 | Offset | Variable | Comparisons | Equal | Different |
 |---|---|---|---|---|
-| 1 | `apparent_temperature` | 1,890 | 1,700 | 190 |
-| 1 | `cloud_cover` | 1,890 | 1,868 | 22 |
-| 1 | `relative_humidity_2m` | 1,890 | 1,719 | 171 |
-| 1 | `shortwave_radiation` | 1,890 | 1,766 | 124 |
-| 1 | `temperature_2m` | 1,890 | 1,703 | 187 |
-| 1 | `wind_speed_10m` | 1,890 | 1,690 | 200 |
-| 2 | `apparent_temperature` | 2,490 | 2,297 | 193 |
-| 2 | `cloud_cover` | 2,490 | 2,441 | 49 |
-| 2 | `relative_humidity_2m` | 2,490 | 2,316 | 174 |
-| 2 | `shortwave_radiation` | 2,490 | 2,348 | 142 |
-| 2 | `temperature_2m` | 2,490 | 2,311 | 179 |
-| 2 | `wind_speed_10m` | 2,490 | 2,285 | 205 |
+| 1 | `apparent_temperature` | 2,250 | 1,957 | 293 |
+| 1 | `cloud_cover` | 2,250 | 2,194 | 56 |
+| 1 | `relative_humidity_2m` | 2,250 | 1,991 | 259 |
+| 1 | `shortwave_radiation` | 2,250 | 2,073 | 177 |
+| 1 | `temperature_2m` | 2,250 | 1,961 | 289 |
+| 1 | `wind_speed_10m` | 2,250 | 1,937 | 313 |
+| 2 | `apparent_temperature` | 2,970 | 2,668 | 302 |
+| 2 | `cloud_cover` | 2,970 | 2,878 | 92 |
+| 2 | `relative_humidity_2m` | 2,970 | 2,705 | 265 |
+| 2 | `shortwave_radiation` | 2,970 | 2,771 | 199 |
+| 2 | `temperature_2m` | 2,970 | 2,690 | 280 |
+| 2 | `wind_speed_10m` | 2,970 | 2,649 | 321 |
 
 **Every differing row was first stored 0.034 h (2 minutes) after its `available_at`**, by the snapshots taken right at the 6-hour mark. Per run, the share of a snapshot's values that equal the newest snapshot's (`compare`, part 3; counts only):
 
-| GFS run | 13 Dec 04:20 | 06:02 | 07:30 | 12:02 | 18:02 |
-|---|---|---|---|---|---|
-| 12 Dec 12Z (usable from 12 Dec 18:00) | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
-| 12 Dec 18Z (usable from 13 Dec 00:00) | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
-| 13 Dec 00Z (usable from 06:00) | 0.203 | **0.203** | 1.000 | 1.000 | 1.000 |
-| 13 Dec 06Z (usable from 12:00) | 0.308 | 0.308 | 0.353 | **0.353** | 1.000 |
-| 13 Dec 12Z (usable from 18:00) | 0.336 | 0.336 | 0.375 | 0.375 | **0.383** |
+| GFS run | 13 Dec 04:20 | 06:02 | 07:30 | 12:02 | 18:02 | 14 Dec 00:02 |
+|---|---|---|---|---|---|---|
+| 12 Dec 12Z (usable from 12 Dec 18:00) | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| 12 Dec 18Z (usable from 13 Dec 00:00) | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| 13 Dec 00Z (usable from 06:00) | 0.203 | **0.203** | 1.000 | 1.000 | 1.000 | 1.000 |
+| 13 Dec 06Z (usable from 12:00) | 0.308 | 0.308 | 0.353 | **0.353** | 1.000 | 1.000 |
+| 13 Dec 12Z (usable from 18:00) | 0.336 | 0.336 | 0.375 | 0.375 | **0.383** | 1.000 |
+| 13 Dec 18Z (usable from 14 Dec 00:00) | 0.206 | 0.206 | 0.181 | 0.181 | 0.172 | **0.256** |
 
-At the mark (bold), each run's values were still those of the snapshot before: the API had not switched to the run, and served the values it fills in for an unpublished run. The 00Z run had switched by 07:30 (1.5 h after the mark).
+At the mark (bold), each run's values were still not the run's own: the API had not switched to the run, and served the values it fills in for an unpublished run. (The 14 Dec 00Z run is left out of the table: at the newest snapshot, its own mark, it had not switched either, so the reference is itself a fill-in.)
 
 **Why the planning assumption fails.** M2 set the 6-hour delay from one metadata read of the `ncep_gfs013` domain, a run available 5.39–5.49 h after initialisation (`docs/m2_data_spike.md` §3). `gfs_seamless` blends `ncep_gfs013` and `ncep_gfs025`, and the Previous Runs API is a separate service. On 14 Dec at 01:07 the metadata showed `ncep_gfs013`'s 13 Dec 18Z run available 5.45 h after initialisation, and `ncep_gfs025`'s newest run still 13 Dec 12Z, available 6.31 h after; its 18Z run was 7.1 h old and not yet available.
 
-**Values served before a run is usable** (the fill-in seen in planning) differ from the run's own values 2,834 times in 4,680 comparisons.
+**Values served before a run is usable** (the fill-in seen in planning) differ from the run's own values 3,854 times in 5,940 comparisons.
 
-**Next: a poll** ([`weather_poll.py`](../scripts/spikes/m7/weather_poll.py)) fetches Melbourne and both domains' metadata every 10 minutes from 14 Dec 01:07 to 20:00, and `analyze` gives, per run and variable, the last poll still serving the old value and the first serving the settled one, beside the metadata's availability. The live rule is chosen from it.
+### 2.1 When the API switches: the poll
+
+[`weather_poll.py`](../scripts/spikes/m7/weather_poll.py) `poll` fetched the Melbourne site (every frozen variable and offset) and both domains' metadata (`api.open-meteo.com/data/<domain>/static/meta.json`) every 10 minutes from 14 Dec 01:07 to 20:00, plus once at 20:10: 116 polls, no gap longer than 11 minutes. `analyze` lists, per run, the polls at which its values changed. Before a run is published, its values follow the newest published run, so they change whenever an earlier run switches; a run's **own** switch is its first change, at or after its initialisation, that the previous run does not share.
+
+| GFS run | Last poll with the old values | First poll with the run's own | Later changes (hours polled after) | `ncep_gfs013` metadata first showed the run | `ncep_gfs025` metadata first showed the run | Both, minus the switch |
+|---|---|---|---|---|---|---|
+| 13 Dec 18Z | +7.33 h | **+7.50 h** | 0 (18.68 h) | +7.13 h (the first poll) | +8.00 h | +0.50 h |
+| 14 Dec 00Z | +7.83 h | **+8.00 h** | 0 (12.18 h) | +6.17 h | +8.00 h | 0.00 h |
+| 14 Dec 06Z | +7.33 h | **+7.50 h** | 0 (6.68 h) | +5.67 h | +7.50 h | 0.00 h |
+| 14 Dec 12Z | +6.00 h | **+6.17 h** | 0 (2.02 h) | +5.50 h | +7.00 h | +0.83 h |
+
+Hours are after the run's initialisation. The 14 Dec 18Z run had not switched when the poll ended (+2.17 h).
+
+- **With the snapshots, seven runs:** 13 Dec 00Z switched between +6.03 h and +7.50 h, 06Z and 12Z between +6.03 h and +12.03 h, and the four polled runs as above. At the last check no later than 2 minutes after its 6-hour mark, every one of the seven still served the fill-in.
+- **Settled:** no run's values changed again after its own switch while polled, including 14 Dec 12Z when `ncep_gfs025`'s metadata showed it 0.83 h later.
+- **The `ncep_gfs025` metadata never showed a run before the API had switched to it:** at the same poll twice, 0.50 h and 0.83 h later twice. A poll fetches the data before the metadata, so in all four the API served the run's values by the time both domains' metadata showed it.
+- **The `ncep_gfs013` metadata alone is not enough:** it showed 14 Dec 06Z 1.83 h, and 12Z 0.67 h, before the switch.
+- **The metadata's `last_run_availability_time` is backdated** and cannot serve as `available_at`. Against the first poll that showed each run:
+
+| GFS run | `ncep_gfs013` claimed | first seen | `ncep_gfs025` claimed | first seen |
+|---|---|---|---|---|
+| 13 Dec 18Z | +5.45 h | +7.13 h (the first poll) | +6.34 h | +8.00 h |
+| 14 Dec 00Z | +5.51 h | +6.17 h | +5.74 h | +8.00 h |
+| 14 Dec 06Z | +5.46 h | +5.67 h | +5.54 h | +7.50 h |
+| 14 Dec 12Z | +5.43 h | +5.50 h | +6.24 h | +7.00 h |
+
+**A second poll** runs from 15 Dec 05:10 to 17 Dec 05:30 (the same command, same folder), while step 2 is built. If a run switches after both domains' metadata list it, the rule is re-asked.
+
+**What it means for the milestones already scored.** M2's headline, and M3's intervals built on it, assumed every run usable 6 hours after its initialisation; live, the four measured runs became usable 6.17–8.00 h after. M2 measured the cost of an 8-hour delay on the holdout ([`reports/m2_holdout.md`](../reports/m2_holdout.md), *Publication-delay sensitivity*): LightGBM C's pooled MAE 314.1 MW against 312.0, the same up to the 6 h lead and higher beyond it (for example 347.4 against 344.7 MW at 24 h). M3 has no such sensitivity.
 
 ## 3. Rerunning the frozen streams
 
@@ -156,7 +185,13 @@ Decided in the step 1 question round (2026-12-14; the user chose every recommend
 - **CQR:** the incremental driver, by plan §2.1's rule (§3).
 - **Retrains:** wait for ERA5 up to the cutoff, then run the frozen code unchanged; ERA5 joins the as-received layer (§5).
 - **Corrected in the plan:** the daily archive's publication time (§1), the retrain delay (§5).
-- **Open:** the live weather storage rule (§2), after the poll.
+
+Decided in a second question round, on the weather rule after the poll (2026-12-15; the user chose every recommendation again):
+
+- **Live:** every 5 minutes the worker reads both GFS domains' metadata; a run is fetched and stored once both list it, never before `run_init` + 6 h, and its `available_at` is the time of that check (§2.1). Rejected: a fixed 9-hour delay (a late run would be stored as fill-in, silently); the later of the metadata and 8 h.
+- **Backfill:** rows are stored with `available_at` = `run_init` + 8 h, the typical live switch and M2's tested sensitivity setting, so the backfilled half of the judged period is not flattered by the 6 h. The live delay per run is reported beside it. Rejected: the frozen 6 h.
+- **Disclosure:** a note in the README's M2 section at M7's README step (plan step 8), citing M2's 8-hour sensitivity and this section; the M7 report says it too. The frozen reports are unchanged.
+- **More evidence:** the second 48-hour poll (§2.1), and a live alarm, `weather_revised`: each stored run is refetched about 6 h later, and any difference raises it.
 
 ## 7. Re-running
 
@@ -166,6 +201,7 @@ uv run python scripts/spikes/m7/dispatch_parity.py compare 2026-12-12
 uv run python scripts/spikes/m7/weather_rule.py fetch                # one snapshot; repeat over a day
 uv run python scripts/spikes/m7/weather_rule.py compare
 uv run python scripts/spikes/m7/weather_poll.py poll --until 2026-12-14T20:00   # every 10 min
+uv run python scripts/spikes/m7/weather_poll.py poll --until 2026-12-17T05:30   # the second poll
 uv run python scripts/spikes/m7/weather_poll.py analyze
 uv run python scripts/spikes/m7/stream_reruns.py cqr                 # about 10 min
 uv run python scripts/spikes/m7/stream_reruns.py v2                  # about 1 min

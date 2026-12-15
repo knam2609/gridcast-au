@@ -8,7 +8,7 @@
 
 **Status:** planned 2026-12-13 after three question rounds with the user, on branch `m7-live-monitoring` from `main` at `06bac23` (M1–M6 merged, the public-app follow-up included). The user chose every recommendation except one: alarms also go to macOS notifications. The criteria in §3 were fixed before any post-holdout forecast existed. Local, not pushed.
 
-**Step 1 (the spike, 2026-12-13/14):** measurements in [`docs/m7_spike.md`](../m7_spike.md). In its question round the user chose every recommendation: Docker Desktop raised to 16 GB and 8 CPUs, the v2 detectors rerun in full once per issue time, and retrains that wait for ERA5 and run the frozen code unchanged (§1, "Decided in step 1"). CQR takes the incremental driver by §2.1's rule. The live weather storage rule is still open: at the frozen 6-hour mark, Open-Meteo's Previous Runs API had not yet switched to the new run; a poll measures when it does.
+**Step 1 (the spike, 2026-12-13/14):** measurements in [`docs/m7_spike.md`](../m7_spike.md). In its question round the user chose every recommendation: Docker Desktop raised to 16 GB and 8 CPUs, the v2 detectors rerun in full once per issue time, and retrains that wait for ERA5 and run the frozen code unchanged (§1, "Decided in step 1"). CQR takes the incremental driver by §2.1's rule. At the frozen 6-hour mark, Open-Meteo's Previous Runs API had not yet switched to the new run; after a poll timed the switch, a second question round (2026-12-15, every recommendation again) set the live weather rule: a run is stored once both GFS domains' metadata list it, the backfill assumes 8 hours, and a refetch alarms on any difference.
 
 ## 1. Decisions (agreed 2026-12-13)
 
@@ -39,13 +39,13 @@
 - **Two data layers after the holdout:**
   - **As received:** NEMWeb's dispatch reports (the daily archive for the backfill, the current reports live) and the GFS rows. Each row is stamped with when it was stored, and is never overwritten: a database trigger refuses updates and deletes of post-holdout rows. October 2026 is backfilled from the daily archive too, so the whole period has one source.
   - **Official:** MMSDM's months for the period, in a separate table. They give the actuals at the judgment and the revision report.
-- **A weather row is stored only once its run is usable** (its `available_at` under the frozen 6-hour rule is no later than the fetch). A value the API fills in for a run not yet published is therefore never stored. A later refetch that differs is a revision, which is reported. **Step 1 found this rule insufficient live:** two minutes after the 6-hour mark, the API still served the fill-in for each of three runs (`docs/m7_spike.md` §2). The live rule is decided after a poll measures when the API switches.
+- **A weather row is stored only once its run is usable** (its `available_at` under the frozen 6-hour rule is no later than the fetch). A value the API fills in for a run not yet published is therefore never stored. A later refetch that differs is a revision, which is reported. **Step 1 found this rule insufficient live:** two minutes after the 6-hour mark, the API still served the fill-in for each of three runs (`docs/m7_spike.md` §2). **Decided after the poll:** a run is stored once both GFS domains' metadata list it, with `available_at` = the time of that check; backfill rows take `run_init` + 8 h (§1, "Decided in step 1").
 - **Monitoring shows accuracy before the judgment.** Nothing can be tuned on it, because the recipes are frozen. Any code change after go-live is listed with its date and whether it changed an output; O1 shows whether it did.
 - **The judgment is locked,** like the M2–M4 holdouts: `gridcast evaluate-post-holdout` refuses to run a second time.
 - **The alarm thresholds come from the holdout's stored outputs** (data already seen). They are fixed in the config before go-live (§2.5).
 - **A live retrain starts after its data is complete,** so for an hour or more after each retrain date the previous models keep serving. The backtests switched models exactly at the retrain date. The issue times served by the older models are labelled and counted in the report. The backfill switches at the date, as the backtests did. **Corrected in step 1:** the data include ERA5 up to the cutoff, which is about 5 days late, so the previous models serve for about 5–6 days (about 250–290 issue times at 2027-02-01).
 
-**Decided in step 1 (question round 2026-12-14; the user chose every recommendation).** The measurements are in [`docs/m7_spike.md`](../m7_spike.md); all were taken on the host.
+**Decided in step 1 (question rounds 2026-12-14 and, on the weather rule after the poll, 2026-12-15; the user chose every recommendation in both).** The measurements are in [`docs/m7_spike.md`](../m7_spike.md); all were taken on the host.
 
 | Topic | Measured | Decision |
 |---|---|---|
@@ -53,6 +53,10 @@
 | The v2 cadence | A whole v2 rerun: 61.8 s (about 70 s by Feb 2027); its development part equals run 106 exactly | **A full rerun of the frozen v2 code once per issue time,** after the forecast. Alerts appear up to about 31 minutes after their interval (latency reported only). Rejected: a full rerun every 5 minutes; an incremental v2 driver |
 | CQR | A whole CQR rerun: 611.8 s for the three levels, peak 5.88 GB; its development part equals run 86 exactly | **An incremental driver** (§2.1's rule: a whole rerun does not fit the 10-minute budget), built from the frozen functions and tested equal to the batch run |
 | When a live retrain runs | The frozen walk-forward trains C and QR on the rows A, C and D can all use; D's features are ERA5, about 5 days 6 hours late on 13 Dec 2026. In the backtests the mask removed nothing (2026-08-01: 8,005,408 rows either way) | **Wait for ERA5, frozen code:** a retrain starts once ERA5 covers its cutoff, about 5–6 days after its date; the previous models serve meanwhile, labelled and counted. **ERA5 joins the as-received layer** (§2.2). Rejected: a new code path on C's own rows at the date; the frozen code at the date (it would drop about 5 days of rows) |
+| The live weather rule (2026-12-15) | At its 6-hour mark the API still served the fill-in, for seven runs of seven. A 10-minute poll timed four switches at +6.17 to +8.00 h after initialisation, and no run changed afterwards. `ncep_gfs025`'s metadata listed each run at the same poll as the switch or 0.50–0.83 h after, never before; `ncep_gfs013`'s alone listed two runs 0.67 h and 1.83 h before. The metadata's own availability time is backdated | **Both domains' metadata:** every 5 minutes the worker reads both domains' `meta.json`; a run is fetched and stored once both list it, never before `run_init` + 6 h, and its `available_at` is the time of that check. Rejected: a fixed 9-hour delay (a late run would be stored as fill-in, silently); the later of the metadata and 8 h |
+| The backfill's weather delay (2026-12-15) | Rows fetched for the backfill cannot show when each run became usable. M2's 8-hour sensitivity on the holdout: C's pooled MAE 314.1 against 312.0 MW, the same up to the 6 h lead | **8 hours:** backfill rows are stored with `available_at` = `run_init` + 8 h, the typical live switch and M2's tested setting; the live delay per run is reported beside it. Step 2 fixes where the layers meet: issue times up to 30 Sep 2026 23:30 NEM keep M2's stored rows (O2 reproduces them), and no backfilled issue time reads a 6-hour row. The retrains from 2026-11-01 train on the rows as stored. Rejected: the frozen 6 h (it would flatter the backfilled half of P) |
+| Disclosure (2026-12-15) | M2's headline, and M3's intervals built on it, assumed every run usable 6 h after initialisation | **A note in the README's M2 section at step 8,** citing M2's 8-hour sensitivity and `docs/m7_spike.md` §2; the M7 report says it too; the frozen reports are unchanged. Rejected: the note now (it would make the running API image stale); M7's documents only |
+| More evidence (2026-12-15) | Four switches timed | **A second 48-hour poll** (15 Dec 05:10 → 17 Dec 05:30 UTC) while step 2 is built; if a run switches after both domains' metadata list it, the rule is re-asked. **A live refetch alarm,** `weather_revised` (§2.5) |
 
 ## 2. Design
 
@@ -60,9 +64,9 @@
 
 The worker runs on NEM time (UTC+10, no daylight saving), as AEMO does.
 
-- **Every 5 minutes** it fetches the new dispatch report files from NEMWeb's current reports. Demand, price, the M4 supply columns (wind, solar, UIGF, dispatchable, battery) and the price flags go into the as-received layer.
+- **Every 5 minutes** it fetches the new dispatch report files from NEMWeb's current reports. Demand, price, the M4 supply columns (wind, solar, UIGF, dispatchable, battery) and the price flags go into the as-received layer. **Step 1:** it also reads both GFS domains' metadata, and stores the rows of any run that both list, with `available_at` = the time of that check (§1, "Decided in step 1").
 - **At each issue time *o*** (:00 and :30), once the interval ending at *o* is stored:
-  1. fetch the GFS rows of any run that has become usable;
+  1. fetch the GFS rows of any run that has become usable (step 1: both domains' metadata list it), if the 5-minute check has not;
   2. build the features from the as-received rows stored so far, through the frozen milestone 2 code;
   3. forecast with LightGBM C (four lead bands) and the six QR quantiles, compute the CQR intervals and rearrange them, and compute the price baselines;
   4. publish everything for *o*, read it back bit-exactly, and record the cycle: start, publication time, the latest `loaded_at` among its inputs, and the models that served it.
@@ -104,6 +108,7 @@ Every rule and threshold below is fixed in `configs/base.yaml` before go-live.
 |---|---|---|
 | `dispatch_stale` | The newest stored dispatch interval is more than 15 min old | every 5 min |
 | `weather_stale` | The newest usable GFS run is more than 12 h old (two runs missed) | every 5 min |
+| `weather_revised` (step 1) | A stored GFS run, refetched about 6 h after it was stored, differs in any value (the stored rows are never changed) | every 5 min |
 | `issue_late` | An issue time is not published 10 min after it | every 5 min |
 | `cycle_failed` | A cycle raised an error | every cycle |
 | `retrain_overdue`, `retrain_failed` | A retrain has not finished 6 h after its date, or failed | every 5 min |
@@ -153,7 +158,7 @@ Once MMSDM February 2027 is published:
   - the holdout's level beside each accuracy criterion; the unsorted CQR headline; U3 (sharpness against the baseline intervals);
   - the AEMO benchmark (pre-dispatch and 5-minute pre-dispatch) on P;
   - revisions (as received against official; weather refetched at the judgment);
-  - input drift; cycle durations (p50/p95/max); downtime spans; the burn-in's timeliness; alert latency; the issue times served by the previous quarter's models;
+  - input drift; cycle durations (p50/p95/max); downtime spans; the live weather delay per GFS run, from initialisation to storage (step 1); the burn-in's timeliness; alert latency; the issue times served by the previous quarter's models;
   - the events of P with their evidence (A4's check) and E1's gate results;
   - any code change after go-live, with its date and whether it changed an output.
 - If a criterion fails, the report says so. Nothing is re-run to change a verdict: a fixed bug is shown beside the first result, as in M5 and M6.
@@ -183,14 +188,14 @@ Once MMSDM February 2027 is published:
    - the memory and time of a C retrain and a QR retrain inside the Docker VM.
    Then decide rerun or incremental (§2.1), the anomaly cadence, and where retrains run. A question round follows if a measurement changes a decision or an estimate.
 
-   **Outcome (2026-12-13/14, [`docs/m7_spike.md`](../m7_spike.md)):** the current reports equal the daily archive (12 Dec 2026: 288 intervals, every column; the inner zips byte-identical). A whole CQR rerun took 611.8 s and a whole v2 rerun 61.8 s; one cycle's forecast 4.5 s. A C retrain took 708 s at a 4.84 GB peak on the host and reproduced `holdout_main` exactly; it was not run in the VM, whose memory it exceeds. Found on the way: retrains need ERA5, and the 6-hour weather rule does not hold live. Decisions: §1, "Decided in step 1". Open: the live weather rule, after the poll.
+   **Outcome (2026-12-13/14, [`docs/m7_spike.md`](../m7_spike.md)):** the current reports equal the daily archive (12 Dec 2026: 288 intervals, every column; the inner zips byte-identical). A whole CQR rerun took 611.8 s and a whole v2 rerun 61.8 s; one cycle's forecast 4.5 s. A C retrain took 708 s at a 4.84 GB peak on the host and reproduced `holdout_main` exactly; it was not run in the VM, whose memory it exceeds. Found on the way: retrains need ERA5, and the 6-hour weather rule does not hold live. Decisions: §1, "Decided in step 1". The live weather rule followed a 10-minute poll and a second question round (2026-12-15): live, a run is stored once both GFS domains' metadata list it; the backfill assumes 8 h; `weather_revised` alarms on a refetch that differs. A second poll runs to 17 Dec.
 2. **Data:** migration 0010, the as-received loaders (daily archive, current reports, weather by the rule, ERA5), the official loader and the guard on milestone 1's ingestion, the data checks; the backfill ingestion from 1 Oct 2026 to now.
 3. **The continuation (O2):** the refits and the 2026-11-01 retrain (C and QR), and the continuous CQR and v2 runs, with their reproduction checks. Nothing is scored.
 4. **The live engine and the backfill:** the cycle, publishing to the `post` split, the Compose `live` service and its Make targets, retrain automation; the backfill from 1 Oct 2026 through the same cycle code. API (`post` split, monitoring endpoints, regenerated OpenAPI contract) and dashboard (the Monitoring page).
 5. **Monitoring:** the checks and alarms, the thresholds from the holdout (config), `make monitor-status`, the host watcher (`make notify-install`), and `gridcast monitor-selftest`. Its run (O5) is stored before go-live.
 6. **Go-live:** start the worker; the 7-day burn-in; the clock's start written into this plan and committed before the burn-in ends. The handoff is updated weekly until the judgment.
 7. **The judgment code:** `gridcast evaluate-post-holdout` (with its lock), the official-month and AEMO-benchmark ingestion, `gridcast report-m7`; tests on synthetic data. Committed before the judgment.
-8. **The judgment** (after MMSDM February 2027 is published): one run, `reports/m7_live.md`, the README; then a post-holdout snapshot for the public app, which the user publishes as a release. A question round comes first.
+8. **The judgment** (after MMSDM February 2027 is published): one run, `reports/m7_live.md`, the README (with the note on M2's 6-hour assumption, step 1); then a post-holdout snapshot for the public app, which the user publishes as a release. A question round comes first.
 
 ## 5. New dependencies and compute
 
@@ -209,9 +214,9 @@ Once MMSDM February 2027 is published:
 - **The Docker VM's 4 GB and 4 CPUs** may not fit a retrain (the last C retrain trained on 8,005,408 rows). Step 1 measures this before anything is built. **Step 1:** it does not fit (4.84 GB); the VM is raised to 16 GB and 8 CPUs.
 - **ERA5 is about 5 days late** (step 1), so each live retrain waits about 5–6 days for it. If Open-Meteo's ERA5 falls further behind, the previous models serve longer; the delay is recorded and reported.
 - **Open-Meteo:**
-  - the free tier is for non-commercial use, at up to 10,000 calls a day. A GFS run becomes usable every 6 hours, so the worker fetches about 4 times a day for 5 sites (well under 100 calls with retries);
+  - the free tier is for non-commercial use, at up to 10,000 calls a day. A GFS run becomes usable every 6 hours, so the worker fetches about 4 times a day for 5 sites (well under 100 calls with retries). **Step 1:** plus the refetch of each run, and two metadata reads every 5 minutes (576 a day, if they count), still well within the limit;
   - its archive APIs have been overloaded for over an hour before (2026-11-02). The frozen builder then falls back to the day-2 offset or leaves the pair unforecast, and the effect is reported;
-  - the Previous Runs API fills `_previous_day1` for runs not yet published (seen in planning). The storage rule (§1) keeps those values out; step 1 checks it. **Step 1:** it does not keep them out: at `run_init` + 6 h 02 min the API still served the fill-in for three runs out of three. `gfs_seamless` blends two GFS domains whose metadata showed one run available 5.45 h after its initialisation and another 6.31 h after. The live rule is set after the poll.
+  - the Previous Runs API fills `_previous_day1` for runs not yet published (seen in planning). The storage rule (§1) keeps those values out; step 1 checks it. **Step 1:** it does not keep them out: at `run_init` + 6 h 02 min the API still served the fill-in for three runs out of three. `gfs_seamless` blends two GFS domains whose metadata showed one run available 5.45 h after its initialisation and another 6.31 h after. **After the poll:** the four timed runs switched 6.17–8.00 h after initialisation, never before `ncep_gfs025`'s metadata listed them. The live rule waits for both domains' metadata, and `weather_revised` catches a run stored before its switch.
 - **Upstream changes:** a GFS upgrade, or a new version of AEMO's report format, would show as drift or as a parse failure (an alarm).
 - **Daylight saving** began in Victoria on 4 Oct 2026, inside P. The worker runs on NEM time; the calendar features follow local time, as in M2.
 - **The frozen loader** reads the whole series. If that is slow at every cycle, the new filtered loader (§2.2) must reproduce it exactly, which its test checks.

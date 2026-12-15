@@ -2,6 +2,13 @@
 
 Read this, then [`m7_plan.md`](m7_plan.md). For the M6 history, see [`m6_handoff.md`](m6_handoff.md) and [`m6_plan.md`](m6_plan.md).
 
+> **Update, 2026-12-15 (step 1 finished: the live weather rule; local, not pushed):**
+> - **The poll** (14 Dec 01:07 → 20:10 UTC, 116 polls every 10 min; [`docs/m7_spike.md`](../m7_spike.md) §2.1). The Previous Runs API switched to 13 Dec 18Z, 14 Dec 00Z, 06Z and 12Z at +7.50, +8.00, +7.50 and +6.17 h after initialisation, and no run changed afterwards. `ncep_gfs025`'s metadata listed each run at the switch's poll or 0.50–0.83 h after, never before; `ncep_gfs013`'s alone listed two runs early. The metadata's `last_run_availability_time` is backdated. With the seven snapshots: at its 6-hour mark, every one of seven runs still served the fill-in (2,846 of 31,320 stored values changed later).
+> - `weather_poll.py analyze` was rewritten: it now tracks each run's value changes and separates the run's own switch from fill-in updates. The first version printed misleading rows for runs that had not switched.
+> - **Second question round (the user chose every recommendation again).** Live, a run is stored once both GFS domains' metadata list it (checked every 5 min, never before `run_init` + 6 h), with `available_at` = the time of that check. The backfill assumes 8 h. A note on M2's 6-hour assumption goes into the README at step 8. A second 48-hour poll runs, and a live alarm `weather_revised` fires on a refetch that differs. Recorded in plan §1 ("Decided in step 1"), §2.1, §2.5, §3.1, §4 and §6.
+> - **Running in the background:** the second poll, 15 Dec 05:10 → 17 Dec 05:30 UTC, into the same folder. It is this session's process and stops if the session ends; if so, rerun `uv run python scripts/spikes/m7/weather_poll.py poll --until 2026-12-17T05:30`. When it ends, run `analyze`, add the result to `docs/m7_spike.md` §2.1, and re-ask the rule if any run switched after both domains' metadata listed it.
+> - **Next: step 2 (data).** Run a question round first. Open points: where M2's rows and the as-received rows meet (issue times up to 30 Sep 2026 23:30 NEM keep M2's rows for O2, and no backfilled issue time may read a 6-hour row); how the live and backfill weather rows are labelled; where refetches and revisions are kept.
+
 > **Update, 2026-12-14 (step 1, the spike; local, not pushed):**
 > - **Measurements:** [`docs/m7_spike.md`](../m7_spike.md), scripts in `scripts/spikes/m7/`. No post-holdout score; only equality counts on post-holdout rows.
 >   - Current reports = daily archive (12 Dec 2026: 288 intervals, every column; inner zips byte-identical).

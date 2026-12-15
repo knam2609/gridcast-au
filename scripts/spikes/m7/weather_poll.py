@@ -12,11 +12,14 @@ Open-Meteo's metadata of the two GFS domains behind ``gfs_seamless`` (``ncep_gfs
 ``ncep_gfs025``: ``last_run_initialisation_time``, ``last_run_availability_time``), under
 ``<data root>/interim/m7_spike/weather_poll/``.
 
-``analyze`` takes the last poll as final and, per GFS run (frozen ``run_init``), variable and
-offset, finds the first poll from which every value equals the final value and stays so. It
-prints that time as hours after ``run_init``, beside the metadata's availability times. Runs
-whose final value was fetched less than 3 hours after the switch are left out (not settled).
-Only times and counts are printed: no forecast value.
+``analyze`` lists, per GFS run (frozen ``run_init``), the polls at which its values changed
+from the poll before (share of its values changed). Before a run is published, its values are
+a fill-in that follows the newest published run, so they change whenever an earlier run
+switches; the run's **own** switch is the first change at or after ``run_init`` that the
+previous run's values do not share. Beside it: the later changes and the hours polled after
+the switch, and the first poll whose metadata showed the run, per domain. The metadata's own
+``last_run_availability_time`` is printed against that first sighting. Only times, shares and
+counts are printed: no forecast value.
 """
 
 from __future__ import annotations
@@ -130,59 +133,86 @@ def analyze() -> int:
         for domain, m in blob["meta"].items():
             meta_rows.append(
                 {
+                    "poll": i,
+                    "at": at,
                     "domain": domain,
                     "run_init": pd.Timestamp(m["last_run_initialisation_time"], unit="s", tz="UTC"),
-                    "available": pd.Timestamp(m["last_run_availability_time"], unit="s", tz="UTC"),
+                    "claimed": pd.Timestamp(m["last_run_availability_time"], unit="s", tz="UTC"),
                 }
             )
     allp = pd.concat(frames, ignore_index=True)
-    last_at = allp["at"].max()
+    meta = pd.DataFrame(meta_rows)
+    at_of = allp.groupby("poll")["at"].first()
+    first_at, last_at = at_of.iloc[0], at_of.iloc[-1]
+    print(f"{len(files)} polls, {first_at:%m-%d %H:%M} → {last_at:%m-%d %H:%M} UTC")
+
+    # 1. a value "changes" at poll i if it differs from the same key's value at poll i - 1
     key = ["offset_days", "valid_time", "variable"]
-    final = allp[allp["poll"] == len(files) - 1][[*key, "value"]].rename(columns={"value": "final"})
-    m = allp.merge(final, on=key)
-    m["equal"] = (m["value"] == m["final"]) | (m["value"].isna() & m["final"].isna())
-    # per (run, variable, offset): the first poll after which every later poll equals the final
+    allp = allp.sort_values([*key, "poll"])
+    g = allp.groupby(key)
+    prev, prev_poll = g["value"].shift(), g["poll"].shift()
+    allp = allp[prev_poll == allp["poll"] - 1].assign(prev=prev)
+    same = (allp["value"] == allp["prev"]) | (allp["value"].isna() & allp["prev"].isna())
+    allp["changed"] = ~same
+    share = allp.groupby(["run_init", "poll"])["changed"].mean().rename("share").reset_index()
+    changes = share[share["share"] > 0]
+    changed_at = set(zip(changes["run_init"], changes["poll"], strict=True))
+
+    # 2. per run: its own switch is the first change at or after run_init that the previous
+    # run's values do not share. A run's values before it is published are a fill-in that
+    # follows the newest published run, so they change whenever an earlier run switches.
+    step = pd.Timedelta(w.forecasts.run_every)
+    hours = pd.Timedelta(hours=1)
+    runs = sorted(r for r in share["run_init"].unique() if first_at - 2 * step <= r <= last_at)
     rows = []
-    for (run, var, k), g in m.groupby(["run_init", "variable", "offset_days"]):
-        per_poll = g.groupby("poll").agg(equal=("equal", "all"), at=("at", "first")).sort_index()
-        bad = per_poll.index[~per_poll["equal"]]
-        if len(bad) == 0:
-            continue  # equal in every poll: switched before polling began
-        after = per_poll.loc[per_poll.index > bad.max()]
-        if after.empty:
-            continue
-        switched = after["at"].iloc[0]
-        previous = per_poll.loc[bad.max(), "at"]
-        if (last_at - switched) < pd.Timedelta(hours=3):
-            continue
-        rows.append(
-            {
-                "run_init": run,
-                "variable": var,
-                "offset": k,
-                "last_old_h": (previous - run) / pd.Timedelta(hours=1),
-                "first_new_h": (switched - run) / pd.Timedelta(hours=1),
-            }
-        )
-    t = pd.DataFrame(rows)
-    print(f"{len(files)} polls, {allp['at'].min():%m-%d %H:%M} → {last_at:%m-%d %H:%M} UTC")
-    if t.empty:
-        print("no run switched while polled")
-        return 0
-    t["run"] = t["run_init"].dt.strftime("%m-%d %HZ")
-    summary = t.groupby(["run", "variable"]).agg(
-        last_old_h=("last_old_h", "max"), first_new_h=("first_new_h", "max")
+    print("\nper run: polls at which its values changed (hours after run_init, share changed)")
+    for run in runs:
+        c = changes[changes["run_init"] == run]
+        notes, switch = [], None
+        for p, s in zip(c["poll"], c["share"], strict=True):
+            h = (at_of[p] - run) / hours
+            own = at_of[p] >= run and (run - step, p) not in changed_at
+            if own and switch is None:
+                switch = p
+            notes.append(f"+{h:.2f} h {s:.2f}{' (own)' if own else ''}")
+        print(f"  {run:%m-%d %HZ}: " + ("; ".join(notes) or "no change while polled"))
+        row: dict[str, object] = {"run": f"{run:%m-%d %HZ}"}
+        if switch is not None:
+            row["last_old_h"] = (at_of[switch - 1] - run) / hours
+            row["first_new_h"] = (at_of[switch] - run) / hours
+            row["changes_after"] = int((c["poll"] > switch).sum())
+            row["polled_after_h"] = (last_at - at_of[switch]) / hours
+        for domain in DOMAINS:
+            seen = meta[(meta["domain"] == domain) & (meta["run_init"] >= run)]
+            if not seen.empty:
+                row[f"{domain}_seen_h"] = (seen["at"].min() - run) / hours
+        rows.append(row)
+    t = pd.DataFrame(rows).set_index("run")
+    seen_cols = [f"{d}_seen_h" for d in DOMAINS]
+    t["both_seen_h"] = t[seen_cols].max(axis=1, skipna=False)
+    if "first_new_h" in t:
+        t["both_seen_minus_switch_h"] = t["both_seen_h"] - t["first_new_h"]
+    print("\nper run (hours after run_init): last poll with the old values, first with the run's")
+    print("own values, later changes and hours polled after the switch; first poll whose")
+    print("metadata showed the run, per domain and for both")
+    print(t.round(2).to_string())
+
+    # 3. the metadata's own availability claim, against when a poll first saw the run
+    claimed = (
+        meta.groupby(["domain", "run_init"])
+        .agg(claimed=("claimed", "first"), seen=("at", "min"))
+        .reset_index()
     )
-    print("\nhours after run_init: last poll still old → first poll settled (both offsets)")
-    print(summary.round(2).to_string())
-    meta = (
-        pd.DataFrame(meta_rows)
-        .drop_duplicates()
-        .assign(delay_h=lambda d: (d["available"] - d["run_init"]) / pd.Timedelta(hours=1))
+    claimed = claimed[claimed["run_init"] >= first_at - 2 * step]
+    claimed["run"] = claimed["run_init"].dt.strftime("%m-%d %HZ")
+    claimed["claimed_h"] = (claimed["claimed"] - claimed["run_init"]) / hours
+    claimed["first_seen_h"] = (claimed["seen"] - claimed["run_init"]) / hours
+    print("\nmetadata: last_run_availability_time vs the first poll that saw the run (hours)")
+    print(
+        claimed.pivot_table(index="run", columns="domain", values=["claimed_h", "first_seen_h"])
+        .round(2)
+        .to_string()
     )
-    meta["run"] = meta["run_init"].dt.strftime("%m-%d %HZ")
-    print("\nmetadata: availability per domain and run (hours after run_init)")
-    print(meta.pivot_table(index="run", columns="domain", values="delay_h").round(2).to_string())
     return 0
 
 
