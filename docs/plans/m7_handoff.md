@@ -2,6 +2,17 @@
 
 Read this, then [`m7_plan.md`](m7_plan.md). For the M6 history, see [`m6_handoff.md`](m6_handoff.md) and [`m6_plan.md`](m6_plan.md).
 
+> **Update, 2026-12-19 (step 2 done: the data layers and the backfill; local, not pushed):**
+> - **Commits 2a–2e:** migration 0010 and the `live:` config with the guard; the market and supply loaders; the weather loaders; the official loader and the layer's data checks; the CLI (`gridcast ingest-received`, `refetch-era5`, `ingest-official`, `dq-received`; `make ingest-received`, `ingest-official MONTHS=…`, `dq-received`).
+> - **On the main database:**
+>   - migration 0010 is applied (7,110 GFS rows moved to the fetch log; a dump taken before is in `<data root>/backups/`);
+>   - the backfill runs to 19 Dec 01:55 NEM: market rows have no gap from 1 Oct; 313 GFS runs at 8 h; ERA5 to 12 Dec 23:00 UTC;
+>   - MMSDM October and November 2026 are loaded as official.
+> - **What the checks found:** no failure. GFS and ERA5 refetches equal the stored values. As received against official, only `price_status` differs (171 intervals, NOT FIRM → FIRM). Milestone 1's checks are unchanged except the intended `daily_report_days` 288 → 0. Details: plan §4 step 2, "Outcome".
+> - **Changed from the plan:** `live_cycles` and `monitor_alarms` move to step 4 (migration 0011), with the cycle that writes them.
+> - **The live weather rule** (`gfs_run_listings`, `meta_30min`) is built and tested but has not run: it needs step 4's worker. Until then, `gridcast ingest-received` tops the layer up.
+> - **Next: step 3 (the continuation, O2),** question round first if needed.
+
 > **Update, 2026-12-19 (step 2's question round; local, not pushed):**
 > - **Found:** M2 had already stored post-holdout rows: GFS for the runs 30 Sep 12Z → 30 Oct 12Z UTC (7,110 rows, fetched 8 Nov, labelled `run_init` + 6 h), ERA5 for October, and market and generation for 1 Oct NEM (the daily archive).
 > - **The user chose every recommendation:** the GFS layers meet at the run initialised 30 Sep 12Z (no holdout issue time can read it; every earlier run is usable under 8 h by P's first issue time); M2's 7,110 GFS rows of those runs move to a fetch log and the backfill refetches them at 8 h; M2's market, generation and ERA5 rows stay as the layer's first rows; `weather_forecasts` gains `availability_rule`; every other fetch of a stored weather key is kept in full in `weather_forecast_fetches` / `weather_observation_fetches`. Plan §1 ("Decided in step 2") and §2.2.

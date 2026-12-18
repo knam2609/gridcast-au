@@ -92,8 +92,9 @@ The worker runs on NEM time (UTC+10, no daylight saving), as AEMO does.
   - The live and backfill feature inputs are these rows, filtered at each cycle to those stored by then. The filtering is done in new code, since the frozen loader cannot filter, and a test shows it gives the frozen loader's result on pre-holdout data.
   - **Added in step 1: ERA5** (`weather_observations`, the frozen variables, from Open-Meteo's archive API) joins this layer under the same rules, fetched daily as it appears (about 5 days late). The retrains need it (§2.3), M2's feature loader refuses to run without observations, and M4's event evidence quotes it. A later refetch that differs (ERA5's preliminary values can be revised) is a revision, reported, never written over.
 - **Official** (`market_official`, `generation_official`): MMSDM's monthly files for Oct 2026 → Feb 2027, loaded when each month is published. Milestone 1's MMSDM ingestion is guarded so that it can no longer replace post-holdout rows of the as-received layer.
-- **Run records:** `live_cycles` (one row per issue time attempt) and `monitor_alarms` (one row per alarm: kind, opened, closed, detail, when notified).
+- **Run records:** `live_cycles` (one row per issue time attempt) and `monitor_alarms` (one row per alarm: kind, opened, closed, detail, when notified). **Moved to step 4** (migration 0011), with the cycle that writes them.
 - **Data checks:** milestone 1's checks run on the as-received layer, plus a revision check (as received against official) once an official month is loaded.
+  - **As built (step 2):** `gridcast dq-received` runs the M1–M4 value checks over the layer's rows; `weather_run_timing` judges each GFS row by its `availability_rule` (`meta_30min` against the recorded metadata listings). New: gaps in the market and supply rows, in the GFS runs and in ERA5, each up to the latest stored row; revisions (as received against official, and the fetch logs against the stored rows), reported as warnings. Milestone 1's own run (`gridcast dq`) leaves the layer's rows alone.
 
 ### 2.3 Models and the continuation
 
@@ -200,6 +201,30 @@ Once MMSDM February 2027 is published:
 
    **Outcome (2026-12-13/14, [`docs/m7_spike.md`](../m7_spike.md)):** the current reports equal the daily archive (12 Dec 2026: 288 intervals, every column; the inner zips byte-identical). A whole CQR rerun took 611.8 s and a whole v2 rerun 61.8 s; one cycle's forecast 4.5 s. A C retrain took 708 s at a 4.84 GB peak on the host and reproduced `holdout_main` exactly; it was not run in the VM, whose memory it exceeds. Found on the way: retrains need ERA5, and the 6-hour weather rule does not hold live. Decisions: §1, "Decided in step 1". The live weather rule followed a 10-minute poll and a second question round (2026-12-15): live, a run is stored 30 minutes after both GFS domains' metadata list it (re-asked 2026-12-19, after a second poll found two runs listed before the switch); the backfill assumes 8 h; `weather_revised` alarms on a refetch that differs.
 2. **Data:** migration 0010, the as-received loaders (daily archive, current reports, weather by the rule, ERA5), the official loader and the guard on milestone 1's ingestion, the data checks; the backfill ingestion from 1 Oct 2026 to now. **Question round (2026-12-19):** where the layers meet, M2's post-holdout rows, the rule label and the fetch log (§1, "Decided in step 2").
+
+   **Outcome (2026-12-19; commits 2a–2e):**
+   - **Built:** migration 0010; the `live:` config section, checked against the backtest at load; the guard (milestone 1, 2 and 4 loaders refuse any day from 1 Oct 2026); the loaders (`gridcast ingest-received`, `refetch-era5`, `ingest-official`); the checks (`gridcast dq-received`). Rows are only added: a batch whose key is stored with other values fails.
+   - **Decided while building:**
+     - the backfill stores only GFS runs at least a day old;
+     - live, a run whose listing was missed is stored late, with `available_at` = the time it is stored;
+     - ERA5 stores only complete, consecutive hours;
+     - the database's rule constraint covers M7's rules only, since M2's own tests write wrong 6-hour rows on purpose; M2's rows keep M2's guards (validation on load, `weather_run_timing`);
+     - the insert-only triggers do not cover TRUNCATE.
+   - **Migration 0010 on the main database:** `weather_forecasts` 440,650 → 433,540 rows; M2's 7,110 rows of the runs from 30 Sep 12Z are in `weather_forecast_fetches` (`m2_fetch`). A dump of the table taken before it is at `<data root>/backups/weather_forecasts_pre_0010_20261219.dump`.
+   - **The backfill (to 19 Dec 01:55 NEM):**
+     - market rows have no gap from 1 Oct 00:05 NEM: 22,464 intervals from the daily archive (with M2's 1 Oct), then 311 from the current reports, each with the 4 supply kinds;
+     - GFS: 313 runs (30 Sep 12Z → 17 Dec 12Z), 18,780 rows at `fixed_8h`, every run complete;
+     - ERA5: 5,085 new rows (31 Oct 15:00 → 12 Dec 23:00 UTC), after M2's 3,725 of October.
+   - **Official:** MMSDM October and November 2026 are published and loaded (17,568 intervals, 70,272 supply rows).
+   - **Revisions:**
+     - the 8 Nov copy of the 7,110 GFS values against the backfill's refetch: none differ;
+     - ERA5's October refetched (3,725 values): none differ;
+     - as received against official: 171 intervals differ, all in `price_status` (NOT FIRM in the daily archive, FIRM in MMSDM); no price, demand or supply value differs.
+   - **Checks:** `dq-received` has no failure. Three warnings:
+     - `price_not_firm` 271 (all from the daily archive; the 100 in December have no official month yet);
+     - `received_revisions` 171 (above);
+     - `generation_above_uigf` 10 (solar, up to 34.2 MW; milestone 1's run shows 707 over the history).
+     Milestone 1's run is unchanged except `daily_report_days` 288 → 0: 1 Oct is now the layer's.
 3. **The continuation (O2):** the refits and the 2026-11-01 retrain (C and QR), and the continuous CQR and v2 runs, with their reproduction checks. Nothing is scored.
 4. **The live engine and the backfill:** the cycle, publishing to the `post` split, the Compose `live` service and its Make targets, retrain automation; the backfill from 1 Oct 2026 through the same cycle code. API (`post` split, monitoring endpoints, regenerated OpenAPI contract) and dashboard (the Monitoring page).
 5. **Monitoring:** the checks and alarms, the thresholds from the holdout (config), `make monitor-status`, the host watcher (`make notify-install`), and `gridcast monitor-selftest`. Its run (O5) is stored before go-live.

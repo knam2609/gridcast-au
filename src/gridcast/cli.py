@@ -328,6 +328,150 @@ def ingest_generation(
     typer.echo(f"check written to {daily.report_path}")
 
 
+# --- M7: the as-received and official layers (docs/plans/m7_plan.md §2.2) ------------------
+
+
+@app.command("ingest-received")
+def ingest_received(
+    regions: RegionsOpt = None,
+    skip_weather: Annotated[
+        bool, typer.Option("--skip-weather", help="Market and supply rows only")
+    ] = False,
+) -> None:
+    """M7 backfill: store the as-received rows not stored yet, from the layer's start to now.
+
+    Market and supply rows from NEMWeb's daily archive, then its current reports; GFS runs
+    a day old under the backfill rule (run_init + 8 h); ERA5's complete new hours. Stored
+    rows are never changed: a row that differs from the stored one fails the load.
+    """
+    import datetime as dt
+
+    import pandas as pd
+
+    from gridcast.database.engine import get_engine
+    from gridcast.ingestion.nemweb import NemwebClient
+    from gridcast.ingestion.open_meteo import OpenMeteoClient
+    from gridcast.live import dispatch, weather
+
+    cfg = load_config()
+    engine = get_engine()
+    region_ids = _regions(regions)
+    rows: list[list[object]] = []
+    with NemwebClient(cfg.sources.mmsdm, cfg.data_path(cfg.paths.raw_dir)) as nemweb:
+        listed = dispatch.archive_days(nemweb, cfg)
+        days = [d for d in listed if d >= cfg.live.start]
+        if days:
+            done = dispatch.stored_days(engine, region_ids, days[0], days[-1])
+            todo = [d for d in days if d not in done]
+            for i in range(0, len(todo), 7):  # a week of daily archives per load
+                for b in dispatch.ingest_daily_archive(
+                    engine, cfg, todo[i : i + 7], region_ids, nemweb
+                ):
+                    rows.append([b.source, b.dataset, f"{b.period_month:%Y-%m}", b.inserted])
+        for b in dispatch.ingest_current(engine, cfg, region_ids, nemweb):
+            rows.append([b.source, b.dataset, f"{b.period_month:%Y-%m}", b.inserted])
+    if not skip_weather:
+        now = pd.Timestamp.now(tz="UTC")
+        with OpenMeteoClient(cfg.weather.open_meteo, cfg.data_path(cfg.paths.raw_dir)) as om:
+            for w in weather.backfill_gfs(engine, cfg, om, now=now):
+                runs = f"{min(w.runs):%Y-%m-%d %HZ} → {max(w.runs):%Y-%m-%d %HZ}"
+                rows.append([w.source, f"{w.dataset} ({runs})", "", w.inserted])
+            era5 = weather.ingest_era5(engine, cfg, om, today=dt.datetime.now(dt.UTC).date())
+            if era5 is not None:
+                rows.append([era5.source, era5.dataset, "", era5.inserted])
+    if not rows:
+        typer.echo("nothing new to store")
+        return
+    typer.echo(
+        tabulate(rows, headers=["source", "dataset", "NEM month", "rows stored"], tablefmt="github")
+    )
+
+
+@app.command("refetch-era5")
+def refetch_era5_cmd(
+    first: Annotated[str, typer.Option("--first", help="First hour, ISO UTC")],
+    last: Annotated[str, typer.Option("--last", help="Last hour, ISO UTC")],
+) -> None:
+    """M7: fetch stored ERA5 hours again into the fetch log and count the revised ones."""
+    import pandas as pd
+
+    from gridcast.database.engine import get_engine
+    from gridcast.ingestion.open_meteo import OpenMeteoClient
+    from gridcast.live import weather
+
+    cfg = load_config()
+    lo, hi = pd.Timestamp(first), pd.Timestamp(last)
+    if lo.tzinfo is None or hi.tzinfo is None:
+        raise typer.BadParameter("--first and --last need a time zone (e.g. Z)")
+    with OpenMeteoClient(cfg.weather.open_meteo, cfg.data_path(cfg.paths.raw_dir)) as om:
+        load = weather.refetch_era5(
+            get_engine(),
+            cfg,
+            om,
+            lo.tz_convert("UTC"),
+            hi.tz_convert("UTC"),
+            "refetch",
+            weather.SOURCE_BACKFILL,
+        )
+    typer.echo(
+        f"ERA5 {first} → {last}: {load.rows} values fetched (ingestion run {load.run_id}), "
+        f"{load.differing} differ from the stored rows"
+    )
+
+
+@app.command("ingest-official")
+def ingest_official(
+    month: Annotated[list[str], typer.Option("--month", help="Post-holdout month YYYY-MM")],
+    regions: RegionsOpt = None,
+) -> None:
+    """M7: load published MMSDM months after the holdout into the official tables."""
+    from gridcast.database.engine import get_engine
+    from gridcast.ingestion.nemweb import NemwebClient
+    from gridcast.ingestion.pipeline import parse_month_arg
+    from gridcast.live.official import ingest_official_month
+
+    cfg = load_config()
+    engine = get_engine()
+    rows = []
+    with NemwebClient(cfg.sources.mmsdm, cfg.data_path(cfg.paths.raw_dir)) as nemweb:
+        for m in month:
+            for r in ingest_official_month(
+                engine, cfg, nemweb, parse_month_arg(m), _regions(regions)
+            ):
+                rows.append([f"{r.period:%Y-%m}", r.table, r.rows, r.inserted, r.already_stored])
+    typer.echo(
+        tabulate(
+            rows,
+            headers=["month", "table", "rows", "stored", "already stored"],
+            tablefmt="github",
+        )
+    )
+
+
+@app.command("dq-received")
+def dq_received(regions: RegionsOpt = None) -> None:
+    """M7: data-quality checks of the as-received layer (stored in dq_results)."""
+    import datetime as dt
+
+    from gridcast.database.engine import get_engine
+    from gridcast.validation.checks import run_received_checks
+
+    cfg = load_config()
+    results = run_received_checks(
+        get_engine(),
+        cfg,
+        load_market_limits(cfg),
+        _regions(regions),
+        dt.datetime.now(dt.UTC).date(),
+    )
+    table = [[r.check_name, r.region_id or "-", r.status.upper(), r.n_violations] for r in results]
+    typer.echo(
+        tabulate(table, headers=["check", "region", "status", "violations"], tablefmt="github")
+    )
+    if any(r.status == "fail" for r in results):
+        raise typer.Exit(code=1)
+
+
 @app.command()
 def dq(start: StartOpt = None, end: EndOpt = None, regions: RegionsOpt = None) -> None:
     """Run market and weather data-quality checks over the window and store results."""

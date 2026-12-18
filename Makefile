@@ -76,6 +76,15 @@ ingest-aemo-poe: ## Download and load AEMO's PDPASA POE demand forecasts (M3 ben
 ingest-generation: ## M4 step 1b: load wind, solar, dispatchable and battery totals from the cached DISPATCHREGIONSUM months, then DAYS from the daily reports after an exact match over CHECK_MONTH
 	$(UV) run gridcast ingest-generation --start $(START) --end $(END) $(foreach d,$(DAYS),--day $(d)) --check-month $(CHECK_MONTH) --regions $(REGIONS)
 
+ingest-received: ## M7: store the as-received rows not stored yet (daily archive, current reports, GFS at 8 h, ERA5); never changes a stored row
+	$(UV) run gridcast ingest-received
+
+ingest-official: ## M7: load post-holdout MMSDM months into the official tables (MONTHS="2026-10 2026-11")
+	$(UV) run gridcast ingest-official $(foreach m,$(MONTHS),--month $(m))
+
+dq-received: ## M7: data-quality checks of the as-received layer
+	$(UV) run gridcast dq-received
+
 weather: ## Download, validate and load Open-Meteo weather (GFS forecasts + ERA5; START/END overridable)
 	$(UV) run gridcast ingest-weather --start $(START) --end $(END)
 
