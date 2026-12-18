@@ -190,6 +190,14 @@ class OpenMeteoClient:
             raise InvalidBodyError(f"response body is not JSON: {response.content[:80]!r}") from exc
         return response
 
+    def get_json(self, url: str) -> dict[str, Any]:
+        """A JSON document outside the archive APIs (M7: a GFS domain's ``meta.json``), with
+        the client's User-Agent, throttle and retries; never cached."""
+        payload = json.loads(self._get(url, {}).content)
+        if not isinstance(payload, dict):
+            raise OpenMeteoError(f"{url}: expected a JSON object")
+        return payload
+
     def _from_cache(self, req: OpenMeteoRequest) -> OpenMeteoResponse | None:
         path = self.cache_path(req)
         meta_path = path.with_name(path.name + ".meta.json")
