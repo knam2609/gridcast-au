@@ -2,6 +2,12 @@
 
 Read this, then [`m7_plan.md`](m7_plan.md). For the M6 history, see [`m6_handoff.md`](m6_handoff.md) and [`m6_plan.md`](m6_plan.md).
 
+> **Update, 2026-12-19 (the second poll, and the weather rule re-asked; local, not pushed):**
+> - **The second poll** (15 Dec 05:10 → 17 Dec 05:20 UTC, 290 polls, no gap over 11 min) brought the timed switches to 12: +5.84 to +8.34 h after initialisation, median 6.93 h; no run changed afterwards. **Both domains' metadata listed 2 of the 12 runs one poll before the switch** (15 Dec 00Z, 16 Dec 06Z), so the 2026-12-15 rule was unsafe; the first poll's "never before" did not hold. [`docs/m7_spike.md`](../m7_spike.md) §2.1.
+> - `weather_poll.py analyze` gained a check of candidate rules on the timed runs (safe / unknown / fill-in seen). Storing at the listing: 6 / 4 / 2; 30 minutes after: 12 / 0 / 0 (median 7.75 h, max 8.84 h); a fixed 9 h: 12 / 0 / 0.
+> - **Third question round (the user chose every recommendation):** live, a run is stored **30 minutes after both domains' metadata list it**; the backfill stays at 8 h. Recorded in plan §1, §2.1, §4 and §6, and spike §6.
+> - **Next: step 2 (data)**, question round first. The open points are those of the 2026-12-15 update below.
+
 > **Update, 2026-12-15 (step 1 finished: the live weather rule; local, not pushed):**
 > - **The poll** (14 Dec 01:07 → 20:10 UTC, 116 polls every 10 min; [`docs/m7_spike.md`](../m7_spike.md) §2.1). The Previous Runs API switched to 13 Dec 18Z, 14 Dec 00Z, 06Z and 12Z at +7.50, +8.00, +7.50 and +6.17 h after initialisation, and no run changed afterwards. `ncep_gfs025`'s metadata listed each run at the switch's poll or 0.50–0.83 h after, never before; `ncep_gfs013`'s alone listed two runs early. The metadata's `last_run_availability_time` is backdated. With the seven snapshots: at its 6-hour mark, every one of seven runs still served the fill-in (2,846 of 31,320 stored values changed later).
 > - `weather_poll.py analyze` was rewritten: it now tracks each run's value changes and separates the run's own switch from fill-in updates. The first version printed misleading rows for runs that had not switched.

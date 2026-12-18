@@ -13,7 +13,7 @@ All times are UTC unless marked NEM (UTC+10, no daylight saving).
 | Question (plan §4, step 1) | Answer | Consequence |
 |---|---|---|
 | 1. Do the current reports equal the daily archive? | **Yes.** On the whole of 12 Dec 2026 (288 intervals) and on 11 Dec from 14:30 NEM (115), **every column of `market_intervals` and `generation_intervals` is equal**, and the daily archive's inner zips are **byte-identical** to the current files (288 of 288, 115 of 115) | One source for the whole period, as planned |
-| 2. Is a weather row stored by the rule equal to the same row fetched later? | **No.** At its 6-hour mark, the Previous Runs API still served, for each of seven runs, the values it fills in before a run is published; 2,846 of 31,320 later comparisons differ, all of them rows first fetched at the mark. A 10-minute poll timed four switches at **+6.17 to +8.00 h**; no run changed again afterwards, and `ncep_gfs025`'s metadata never showed a run before the API had switched to it | The rule cannot store at the mark. **Decided (2026-12-15):** live, a run is stored once both GFS domains' metadata list it; the backfill assumes 8 h; a refetch 6 h later alarms on any difference (§6) |
+| 2. Is a weather row stored by the rule equal to the same row fetched later? | **No.** At its 6-hour mark, the Previous Runs API still served, for each of seven runs, the values it fills in before a run is published; 2,846 of 31,320 later comparisons differ, all of them rows first fetched at the mark. Two 10-minute polls (14–17 Dec) timed 12 switches at **+5.84 to +8.34 h** (median 6.93 h); no run changed afterwards. Both GFS domains' metadata listed 2 of the 12 runs one poll before the switch | The rule cannot store at the mark. **Decided (2026-12-15, re-asked 2026-12-19):** live, a run is stored 30 minutes after both GFS domains' metadata list it (safe for 12 of 12 timed runs); the backfill assumes 8 h; a refetch 6 h later alarms on any difference (§6) |
 | 3a. A whole CQR rerun at today's length | **611.8 s** for the three levels in turn, over 55,536 issue times (to 30 Sep 2026); peak memory 5.88 GB. Its development part equals the stored CQR batch exactly | Over the 10-minute budget by itself: **an incremental driver** (plan §2.1's rule) |
 | 3b. A whole v2 rerun | **61.8 s** (9.7 s inputs, 52.1 s detection) over 525,888 intervals; peak memory 5.54 GB. Its development part equals run 106 exactly | Within the time budget: under §2.1's rule, every cycle can rerun it. Its memory exceeds the whole Docker VM |
 | 3c. One cycle's forecast | **4.5 s** warm (8.1 s cold): the feature context 0.6 s, weather and builder 3.2 s, C and QR well under 1 s; peak memory 1.74 GB. C equals `holdout_main`'s stored forecast bit for bit | Small next to the budget |
@@ -83,23 +83,33 @@ At the mark (bold), each run's values were still not the run's own: the API had 
 
 **Values served before a run is usable** (the fill-in seen in planning) differ from the run's own values 3,854 times in 5,940 comparisons.
 
-### 2.1 When the API switches: the poll
+### 2.1 When the API switches: two polls
 
-[`weather_poll.py`](../scripts/spikes/m7/weather_poll.py) `poll` fetched the Melbourne site (every frozen variable and offset) and both domains' metadata (`api.open-meteo.com/data/<domain>/static/meta.json`) every 10 minutes from 14 Dec 01:07 to 20:00, plus once at 20:10: 116 polls, no gap longer than 11 minutes. `analyze` lists, per run, the polls at which its values changed. Before a run is published, its values follow the newest published run, so they change whenever an earlier run switches; a run's **own** switch is its first change, at or after its initialisation, that the previous run does not share.
+[`weather_poll.py`](../scripts/spikes/m7/weather_poll.py) `poll` fetched the Melbourne site (every frozen variable and offset) and both domains' metadata (`api.open-meteo.com/data/<domain>/static/meta.json`) every 10 minutes, in two polls: 14 Dec 01:07 → 20:00 plus once at 20:10 (116 polls), and 15 Dec 05:10 → 17 Dec 05:20 (290 polls). Neither has a gap longer than 11 minutes; the nine hours between them leave the 14 Dec 18Z run's switch untimed. `analyze` lists, per run, the polls at which its values changed. Before a run is published, its values follow the newest published run, so they change whenever an earlier run switches; a run's **own** switch is its first change, at or after its initialisation, that the previous run does not share. Within one poll the data is fetched first, then the metadata.
 
 | GFS run | Last poll with the old values | First poll with the run's own | Later changes (hours polled after) | `ncep_gfs013` metadata first showed the run | `ncep_gfs025` metadata first showed the run | Both, minus the switch |
 |---|---|---|---|---|---|---|
-| 13 Dec 18Z | +7.33 h | **+7.50 h** | 0 (18.68 h) | +7.13 h (the first poll) | +8.00 h | +0.50 h |
-| 14 Dec 00Z | +7.83 h | **+8.00 h** | 0 (12.18 h) | +6.17 h | +8.00 h | 0.00 h |
-| 14 Dec 06Z | +7.33 h | **+7.50 h** | 0 (6.68 h) | +5.67 h | +7.50 h | 0.00 h |
-| 14 Dec 12Z | +6.00 h | **+6.17 h** | 0 (2.02 h) | +5.50 h | +7.00 h | +0.83 h |
+| 13 Dec 18Z | +7.33 h | **+7.50 h** | 0 (75.84 h) | +7.13 h (the first poll) | +8.00 h | +0.50 h |
+| 14 Dec 00Z | +7.83 h | **+8.00 h** | 0 (69.34 h) | +6.17 h | +8.00 h | 0.00 h |
+| 14 Dec 06Z | +7.33 h | **+7.50 h** | 0 (63.84 h) | +5.67 h | +7.50 h | 0.00 h |
+| 14 Dec 12Z | +6.00 h | **+6.17 h** | 0 (59.18 h) | +5.50 h | +7.00 h | +0.83 h |
+| 14 Dec 18Z (between the polls) | +2.18 h | +11.18 h | 0 (48.17 h) | +11.18 h | +11.18 h | not timed |
+| 15 Dec 00Z | +6.84 h | **+7.01 h** | 0 (46.33 h) | +5.68 h | +6.84 h | **−0.17 h** |
+| 15 Dec 06Z | +6.01 h | **+6.18 h** | 0 (41.17 h) | +5.51 h | +6.18 h | 0.00 h |
+| 15 Dec 12Z | +6.68 h | **+6.84 h** | 0 (34.50 h) | +5.51 h | +8.18 h | +1.33 h |
+| 15 Dec 18Z | +7.01 h | **+7.18 h** | 0 (28.17 h) | +5.68 h | +7.51 h | +0.33 h |
+| 16 Dec 00Z | +8.18 h | **+8.34 h** | 0 (21.00 h) | +5.68 h | +8.34 h | 0.00 h |
+| 16 Dec 06Z | +6.01 h | **+6.18 h** | 0 (17.17 h) | +5.51 h | +6.01 h | **−0.17 h** |
+| 16 Dec 12Z | +5.84 h | **+6.01 h** | 0 (11.33 h) | +5.68 h | +6.84 h | +0.83 h |
+| 16 Dec 18Z | +5.68 h | **+5.84 h** | 0 (5.50 h) | +5.51 h | +6.34 h | +0.50 h |
 
-Hours are after the run's initialisation. The 14 Dec 18Z run had not switched when the poll ended (+2.17 h).
+Hours are after the run's initialisation. The 17 Dec 00Z run had not switched when the second poll ended (+5.34 h).
 
-- **With the snapshots, seven runs:** 13 Dec 00Z switched between +6.03 h and +7.50 h, 06Z and 12Z between +6.03 h and +12.03 h, and the four polled runs as above. At the last check no later than 2 minutes after its 6-hour mark, every one of the seven still served the fill-in.
-- **Settled:** no run's values changed again after its own switch while polled, including 14 Dec 12Z when `ncep_gfs025`'s metadata showed it 0.83 h later.
-- **The `ncep_gfs025` metadata never showed a run before the API had switched to it:** at the same poll twice, 0.50 h and 0.83 h later twice. A poll fetches the data before the metadata, so in all four the API served the run's values by the time both domains' metadata showed it.
-- **The `ncep_gfs013` metadata alone is not enough:** it showed 14 Dec 06Z 1.83 h, and 12Z 0.67 h, before the switch.
+- **Twelve switches timed to one poll:** from +5.84 h to +8.34 h after initialisation, median 6.93 h (first poll with the run's own values). One came before the 6-hour mark (16 Dec 18Z), and one after 8 hours (16 Dec 00Z).
+- **With the snapshots:** 13 Dec 00Z switched between +6.03 h and +7.50 h, 06Z and 12Z between +6.03 h and +12.03 h. At the last check no later than 2 minutes after its 6-hour mark, every one of the seven runs from 13 Dec 00Z to 14 Dec 12Z still served the fill-in.
+- **Settled:** no run's values changed again after its own switch, over 5.50 to 75.84 hours polled after it.
+- **Both domains' metadata do not mark the switch.** Of the 12 timed runs, both domains listed 2 **before** the switch: for 15 Dec 00Z and 16 Dec 06Z, a poll saw both list the run while the data fetched just before still held the old values, and the run's own came at the next poll. Both listed 4 at the same poll as the switch (the order within those 10 minutes is unknown) and 6 after it. (The first poll alone, on 14 Dec, suggested "never before".)
+- **The `ncep_gfs013` metadata alone listed all 12 before the switch.**
 - **The metadata's `last_run_availability_time` is backdated** and cannot serve as `available_at`. Against the first poll that showed each run:
 
 | GFS run | `ncep_gfs013` claimed | first seen | `ncep_gfs025` claimed | first seen |
@@ -108,10 +118,30 @@ Hours are after the run's initialisation. The 14 Dec 18Z run had not switched wh
 | 14 Dec 00Z | +5.51 h | +6.17 h | +5.74 h | +8.00 h |
 | 14 Dec 06Z | +5.46 h | +5.67 h | +5.54 h | +7.50 h |
 | 14 Dec 12Z | +5.43 h | +5.50 h | +6.24 h | +7.00 h |
+| 14 Dec 18Z | +5.44 h | +11.18 h (between the polls) | +6.33 h | +11.18 h (between the polls) |
+| 15 Dec 00Z | +5.51 h | +5.68 h | +5.60 h | +6.84 h |
+| 15 Dec 06Z | +5.45 h | +5.51 h | +5.54 h | +6.18 h |
+| 15 Dec 12Z | +5.44 h | +5.51 h | +6.34 h | +8.18 h |
+| 15 Dec 18Z | +5.51 h | +5.68 h | +6.30 h | +7.51 h |
+| 16 Dec 00Z | +5.54 h | +5.68 h | +5.93 h | +8.34 h |
+| 16 Dec 06Z | +5.45 h | +5.51 h | +5.71 h | +6.01 h |
+| 16 Dec 12Z | +5.51 h | +5.68 h | +6.32 h | +6.84 h |
+| 16 Dec 18Z | +5.42 h | +5.51 h | +6.13 h | +6.34 h |
 
-**A second poll** runs from 15 Dec 05:10 to 17 Dec 05:30 (the same command, same folder), while step 2 is built. If a run switches after both domains' metadata list it, the rule is re-asked.
+**Candidate rules on the 12 timed runs** (`analyze`, part 3). A rule is *safe* for a run if, even at its earliest, the API had already switched. It *stores the fill-in* if a poll saw the rule allow storing while the API still served the old values. Otherwise the order fell inside one poll interval (*unknown*). For the metadata rules, the listing came after the poll before both domains listed the run, and by the poll that saw it. The hours are when a poll saw the rule allow storing:
 
-**What it means for the milestones already scored.** M2's headline, and M3's intervals built on it, assumed every run usable 6 hours after its initialisation; live, the four measured runs became usable 6.17–8.00 h after. M2 measured the cost of an 8-hour delay on the holdout ([`reports/m2_holdout.md`](../reports/m2_holdout.md), *Publication-delay sensitivity*): LightGBM C's pooled MAE 314.1 MW against 312.0, the same up to the 6 h lead and higher beyond it (for example 347.4 against 344.7 MW at 24 h). M3 has no such sensitivity.
+| Rule | Safe | Unknown | Fill-in seen | Median | Max |
+|---|---|---|---|---|---|
+| Fixed 6 h (frozen) | 1 | 2 | 9 | 6.00 h | 6.00 h |
+| Fixed 8 h | 11 | 0 | 1 | 8.00 h | 8.00 h |
+| Fixed 9 h | 12 | 0 | 0 | 9.00 h | 9.00 h |
+| Both domains' metadata | 6 | 4 | 2 | 7.25 h | 8.34 h |
+| Both domains' metadata + 20 min | 10 | 2 | 0 | 7.58 h | 8.68 h |
+| Both domains' metadata + 30 min | 12 | 0 | 0 | 7.75 h | 8.84 h |
+
+The first poll (four runs) led to the rule "both domains' metadata"; the second poll found it unsafe for 2 of 12, and the rule was re-asked (§6).
+
+**What it means for the milestones already scored.** M2's headline, and M3's intervals built on it, assumed every run usable 6 hours after its initialisation; live, the 12 timed runs switched 5.84–8.34 h after, and the frozen 6 h was safe for 1 of them. M2 measured the cost of an 8-hour delay on the holdout ([`reports/m2_holdout.md`](../reports/m2_holdout.md), *Publication-delay sensitivity*): LightGBM C's pooled MAE 314.1 MW against 312.0, the same up to the 6 h lead and higher beyond it (for example 347.4 against 344.7 MW at 24 h). M3 has no such sensitivity.
 
 ## 3. Rerunning the frozen streams
 
@@ -188,10 +218,15 @@ Decided in the step 1 question round (2026-12-14; the user chose every recommend
 
 Decided in a second question round, on the weather rule after the poll (2026-12-15; the user chose every recommendation again):
 
-- **Live:** every 5 minutes the worker reads both GFS domains' metadata; a run is fetched and stored once both list it, never before `run_init` + 6 h, and its `available_at` is the time of that check (§2.1). Rejected: a fixed 9-hour delay (a late run would be stored as fill-in, silently); the later of the metadata and 8 h.
+- **Live:** every 5 minutes the worker reads both GFS domains' metadata; a run is fetched and stored once both list it, never before `run_init` + 6 h, and its `available_at` is the time of that check (§2.1). Rejected: a fixed 9-hour delay (a late run would be stored as fill-in, silently); the later of the metadata and 8 h. **Re-asked after the second poll** (below).
 - **Backfill:** rows are stored with `available_at` = `run_init` + 8 h, the typical live switch and M2's tested sensitivity setting, so the backfilled half of the judged period is not flattered by the 6 h. The live delay per run is reported beside it. Rejected: the frozen 6 h.
 - **Disclosure:** a note in the README's M2 section at M7's README step (plan step 8), citing M2's 8-hour sensitivity and this section; the M7 report says it too. The frozen reports are unchanged.
 - **More evidence:** the second 48-hour poll (§2.1), and a live alarm, `weather_revised`: each stored run is refetched about 6 h later, and any difference raises it.
+
+Re-asked after the second poll, which found both domains' metadata listing 2 of 12 runs before the switch (2026-12-19; the user chose every recommendation):
+
+- **Live: 30 minutes after both domains' metadata list the run** (checked every 5 minutes; never before `run_init` + 6 h; `available_at` = the time of the check that stores it). Safe for 12 of 12 timed runs; it would have stored at 7.75 h after initialisation at the median, 8.84 h at most (§2.1). Rejected: a fixed 9 hours (also safe for 12 of 12, but always 9 h, and a later run would be stored as fill-in); detecting the switch in the data (the earliest safe time, but more code, and no reference after downtime).
+- **Backfill: kept at 8 h.** It is near the live rule's median (7.75 h); 1 of the 12 runs switched after 8 h (+8.34 h). Rejected: 9 h.
 
 ## 7. Re-running
 

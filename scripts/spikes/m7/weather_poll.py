@@ -18,8 +18,9 @@ a fill-in that follows the newest published run, so they change whenever an earl
 switches; the run's **own** switch is the first change at or after ``run_init`` that the
 previous run's values do not share. Beside it: the later changes and the hours polled after
 the switch, and the first poll whose metadata showed the run, per domain. The metadata's own
-``last_run_availability_time`` is printed against that first sighting. Only times, shares and
-counts are printed: no forecast value.
+``last_run_availability_time`` is printed against that first sighting, and candidate storage
+rules (fixed delays, both domains' metadata plus a wait) are checked on the runs whose switch
+was timed to one poll. Only times, shares and counts are printed: no forecast value.
 """
 
 from __future__ import annotations
@@ -182,10 +183,15 @@ def analyze() -> int:
             row["first_new_h"] = (at_of[switch] - run) / hours
             row["changes_after"] = int((c["poll"] > switch).sum())
             row["polled_after_h"] = (last_at - at_of[switch]) / hours
+        first_polls = []
         for domain in DOMAINS:
             seen = meta[(meta["domain"] == domain) & (meta["run_init"] >= run)]
             if not seen.empty:
                 row[f"{domain}_seen_h"] = (seen["at"].min() - run) / hours
+                first_polls.append(int(seen["poll"].min()))
+        if len(first_polls) == len(DOMAINS) and max(first_polls) > 0:
+            # the poll before both domains listed the run: the earliest the listing can be
+            row["both_unseen_last_h"] = (at_of[max(first_polls) - 1] - run) / hours
         rows.append(row)
     t = pd.DataFrame(rows).set_index("run")
     seen_cols = [f"{d}_seen_h" for d in DOMAINS]
@@ -195,9 +201,52 @@ def analyze() -> int:
     print("\nper run (hours after run_init): last poll with the old values, first with the run's")
     print("own values, later changes and hours polled after the switch; first poll whose")
     print("metadata showed the run, per domain and for both")
-    print(t.round(2).to_string())
+    print(t.drop(columns="both_unseen_last_h", errors="ignore").round(2).to_string())
 
-    # 3. the metadata's own availability claim, against when a poll first saw the run
+    # 3. candidate storage rules, on the runs whose switch was timed to one poll. A rule is
+    # safe for a run if, even at its earliest, the API had already switched; it stores the
+    # fill-in if a poll saw the rule allow storing while the API still served the old values;
+    # otherwise the order fell inside one poll interval (unknown). For the metadata rules the
+    # listing came after the poll before both domains listed the run, and by the poll that saw it.
+    if {"first_new_h", "both_unseen_last_h"} <= set(t.columns):
+        timed = t[(t["first_new_h"] - t["last_old_h"]) <= 11 / 60].dropna(
+            subset=["both_seen_h", "both_unseen_last_h"]
+        )
+        rules = {
+            "fixed 6 h (frozen)": (None, 6.0),
+            "fixed 8 h": (None, 8.0),
+            "fixed 9 h": (None, 9.0),
+            "both metadata": ("meta", 0.0),
+            "both metadata + 20 min": ("meta", 1 / 3),
+            "both metadata + 30 min": ("meta", 0.5),
+        }
+        eps = 1e-9
+        out = []
+        for name, (kind, x) in rules.items():
+            if kind is None:
+                early = late = pd.Series(x, index=timed.index)
+            else:
+                early, late = timed["both_unseen_last_h"] + x, timed["both_seen_h"] + x
+            safe = early >= timed["first_new_h"] - eps
+            fill_in = late <= timed["last_old_h"] + eps
+            out.append(
+                {
+                    "rule": name,
+                    "safe": int(safe.sum()),
+                    "unknown": int((~safe & ~fill_in).sum()),
+                    "fill_in_seen": int(fill_in.sum()),
+                    "median_h": late.median(),
+                    "max_h": late.max(),
+                }
+            )
+        print(f"\ncandidate rules on the {len(timed)} runs timed to one poll: safe / unknown /")
+        print("fill-in seen; median and max hours after run_init at which a poll saw the rule")
+        sw = timed["first_new_h"]
+        print(f"allow storing (the switch, by first poll: median {sw.median():.2f} h,")
+        print(f"range {sw.min():.2f}-{sw.max():.2f} h)")
+        print(pd.DataFrame(out).set_index("rule").round(2).to_string())
+
+    # 4. the metadata's own availability claim, against when a poll first saw the run
     claimed = (
         meta.groupby(["domain", "run_init"])
         .agg(claimed=("claimed", "first"), seen=("at", "min"))
