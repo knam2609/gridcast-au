@@ -41,6 +41,7 @@ from gridcast.database.load import (
 )
 from gridcast.ingestion.nemweb import DownloadedFile, NemwebClient
 from gridcast.ingestion.pipeline import DATASET, _file_records, iter_months, transform_month
+from gridcast.live.layers import guard_before_layer
 from gridcast.logs import get_logger
 from gridcast.timeutils import INTERVAL, NEM_TZ
 
@@ -241,6 +242,7 @@ def ingest_daily(
         raise ValueError("sources.nemweb_daily is not configured")
     if not days:
         raise ValueError("no days to load")
+    guard_before_layer(cfg, max(days), "`gridcast ingest-daily` (M2 step 6)")
     check_days = month_days(check_month)
     if set(days) & set(check_days):
         raise ValueError("the days to load must lie outside the check month")

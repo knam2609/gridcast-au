@@ -411,6 +411,26 @@ aemo:
   predispatch_published_within_minutes: 15   # LASTCHANGED expected 76-241 s after the run time
   p5min_published_within_minutes: 10         # LASTCHANGED expected 160-276 s before the run time
 
+live:
+  # M7 (docs/plans/m7_plan.md): the as-received layer after the holdout. Not part of any
+  # frozen hash. The boundaries are also in migration 0010; a unit test checks they agree.
+  start: "2026-10-01"                        # NEM day: P's first issue time is 00:00 NEM
+  # Step 2's split (plan §1): runs from this one belong to the as-received layer. No
+  # holdout issue time can read it under M2's 6 h, and the run before it is usable under
+  # 8 h by P's first issue time.
+  gfs_split_run_init: "2026-09-30T12:00:00Z"
+  backfill_delay_hours: 8                    # step 1: backfill rows, run_init + 8 h
+  backfill_min_run_age_hours: 24             # never store a run younger than this in the backfill
+  current_reports_url: https://nemweb.com.au/Reports/Current/DispatchIS_Reports/
+  gfs_meta:
+    # Step 1 (2026-12-19): store a run 30 minutes after both domains' metadata list it,
+    # checked every 5 minutes, never before run_init + 6 h; available_at = that check.
+    domains: [ncep_gfs013, ncep_gfs025]
+    url: https://api.open-meteo.com/data/{domain}/static/meta.json
+    check_every_minutes: 5
+    wait_minutes: 30
+    min_delay_hours: 6
+
 weather:
   # Hourly weather for population-weighted regional features (M2). Values come from
   # Open-Meteo (CC BY 4.0, free tier is non-commercial); see docs/data_sources.md §4.

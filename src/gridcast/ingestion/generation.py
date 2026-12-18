@@ -51,6 +51,7 @@ from gridcast.ingestion.dispatch import KEY_COLUMNS, TableSpec, standardise
 from gridcast.ingestion.mms_csv import MmsFormatError, ReportKey, read_mms_report
 from gridcast.ingestion.nemweb import DownloadedFile, NemwebClient
 from gridcast.ingestion.pipeline import SOURCE, MonthResult, _file_records, iter_months
+from gridcast.live.layers import guard_before_layer, month_last_day
 from gridcast.logs import get_logger
 
 log = get_logger(__name__)
@@ -243,7 +244,11 @@ def ingest_generation_range(
     regions: Sequence[str],
     client: NemwebClient | None = None,
 ) -> list[MonthResult]:
-    """Load every month in ``[start, end]``; continues past failed months."""
+    """Load every month in ``[start, end]``; continues past failed months.
+
+    Months from ``live.start`` on are refused (M7: the official layer instead).
+    """
+    guard_before_layer(cfg, month_last_day(end), "generation ingestion from MMSDM")
     for region in regions:
         cfg.region(region)
     own_client = client is None
@@ -385,6 +390,7 @@ def ingest_generation_daily(
         raise ValueError("sources.nemweb_daily is not configured")
     if not days:
         raise ValueError("no days to load")
+    guard_before_layer(cfg, max(days), "generation from the daily reports (M4 step 1b)")
     check_days = month_days(check_month)
     if set(days) & set(check_days):
         raise ValueError("the days to load must lie outside the check month")

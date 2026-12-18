@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_NEM = dt.timezone(dt.timedelta(hours=10))  # AEMO time (gridcast.timeutils.NEM_TZ)
 
 
 class Settings(BaseSettings):
@@ -716,6 +717,46 @@ class ExpectedMissingConfig(BaseModel):
         return v
 
 
+class GfsMetaConfig(BaseModel):
+    """The live GFS rule (M7 step 1): a run is stored ``wait_minutes`` after both domains'
+    metadata list it, never before ``run_init + min_delay_hours``."""
+
+    domains: list[str] = Field(min_length=1)
+    url: str  # with a ``{domain}`` placeholder
+    check_every_minutes: int = Field(gt=0)
+    wait_minutes: int = Field(ge=0)
+    min_delay_hours: float = Field(gt=0)
+    timeout_seconds: float = 30.0
+
+
+class LiveConfig(BaseModel):
+    """M7: the as-received layer after the holdout (docs/plans/m7_plan.md §2.2).
+
+    Not part of any frozen hash. The boundaries are also written into migration 0010
+    (triggers and constraints); a unit test checks the two agree.
+    """
+
+    # First NEM-time day of the post-holdout period P (its first issue time is 00:00 NEM).
+    start: dt.date
+    # The first GFS run of the as-received layer (step 2's split, plan §1).
+    gfs_split_run_init: dt.datetime
+    # The backfill's GFS rule: available_at = run_init + backfill_delay_hours (step 1).
+    backfill_delay_hours: float = Field(gt=0)
+    # The backfill stores a run only once it is this old, well past every switch timed
+    # in step 1 (at most 8.34 h), so it never stores the API's fill-in.
+    backfill_min_run_age_hours: float = Field(gt=0)
+    # NEMWeb's current five-minute dispatch reports (about two days are listed).
+    current_reports_url: str
+    gfs_meta: GfsMetaConfig
+
+    @field_validator("gfs_split_run_init")
+    @classmethod
+    def _utc(cls, v: dt.datetime) -> dt.datetime:
+        if v.tzinfo is None or v.utcoffset() != dt.timedelta(0):
+            raise ValueError("live.gfs_split_run_init must be a UTC time")
+        return v
+
+
 class WeatherForecastConfig(BaseModel):
     model: str
     offsets_days: list[int] = Field(min_length=1)
@@ -804,6 +845,7 @@ class AppConfig(BaseModel):
     explain_report: ExplainReportConfig
     serving: ServingConfig
     dashboard: DashboardConfig
+    live: LiveConfig
 
     @model_validator(mode="after")
     def _weather_regions_known(self) -> AppConfig:
@@ -846,7 +888,30 @@ class AppConfig(BaseModel):
             raise ValueError(f"serving.region {sv.region!r} is not a configured region")
         if sorted(sv.interval_levels) != sorted(self.intervals.levels):
             raise ValueError("serving.interval_levels must be the interval levels")
+        self._check_live_split()
         return self
+
+    def _check_live_split(self) -> None:
+        """The run split gives every issue time its own rule (plan §1, step 2): no holdout
+        issue time can read the split run under M2's delay, and the run before it is usable
+        under the backfill delay by the first issue time of P."""
+        live, fc = self.live, self.weather.forecasts
+        if live.start != self.backtest.holdout_end:
+            raise ValueError("live.start must be backtest.holdout_end")
+        first_issue = dt.datetime.combine(live.start, dt.time(), tzinfo=_NEM)
+        last_holdout_issue = first_issue - dt.timedelta(minutes=self.forecast.issue_every_minutes)
+        split = live.gfs_split_run_init
+        if split.timestamp() % fc.run_every.total_seconds():
+            raise ValueError("live.gfs_split_run_init must be a GFS run time")
+        if split + fc.publication_delay <= last_holdout_issue:
+            raise ValueError("a holdout issue time could read the split run under M2's delay")
+        before = split - fc.run_every
+        if before + dt.timedelta(hours=live.backfill_delay_hours) > first_issue:
+            raise ValueError("the run before the split is not usable by P's first issue time")
+        if live.backfill_delay_hours < fc.publication_delay_hours:
+            raise ValueError("live.backfill_delay_hours is shorter than M2's delay (leakage)")
+        if live.gfs_meta.min_delay_hours < fc.publication_delay_hours:
+            raise ValueError("live.gfs_meta.min_delay_hours is shorter than M2's delay")
 
     def resolve(self, path: Path) -> Path:
         """Resolve a config-relative path against the project root."""
