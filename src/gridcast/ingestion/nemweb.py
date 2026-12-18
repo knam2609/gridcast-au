@@ -239,6 +239,10 @@ class NemwebClient:
         response.raise_for_status()
         return response
 
+    def get_text(self, url: str) -> str:
+        """A page's text (e.g. a directory listing), with the client's throttle and retries."""
+        return str(self._get(url).text)
+
     def list_month(
         self, table: str, year: int, month: int, folder: str = "DATA", all_runs: bool = False
     ) -> list[ArchiveFile]:
