@@ -2,6 +2,11 @@
 
 Read this, then [`m7_plan.md`](m7_plan.md). For the M6 history, see [`m6_handoff.md`](m6_handoff.md) and [`m6_plan.md`](m6_plan.md).
 
+> **Update, 2026-12-19 (step 2's question round; local, not pushed):**
+> - **Found:** M2 had already stored post-holdout rows: GFS for the runs 30 Sep 12Z → 30 Oct 12Z UTC (7,110 rows, fetched 8 Nov, labelled `run_init` + 6 h), ERA5 for October, and market and generation for 1 Oct NEM (the daily archive).
+> - **The user chose every recommendation:** the GFS layers meet at the run initialised 30 Sep 12Z (no holdout issue time can read it; every earlier run is usable under 8 h by P's first issue time); M2's 7,110 GFS rows of those runs move to a fetch log and the backfill refetches them at 8 h; M2's market, generation and ERA5 rows stay as the layer's first rows; `weather_forecasts` gains `availability_rule`; every other fetch of a stored weather key is kept in full in `weather_forecast_fetches` / `weather_observation_fetches`. Plan §1 ("Decided in step 2") and §2.2.
+> - **Next:** build step 2 (migration 0010, the loaders, the checks, the backfill ingestion).
+
 > **Update, 2026-12-19 (the second poll, and the weather rule re-asked; local, not pushed):**
 > - **The second poll** (15 Dec 05:10 → 17 Dec 05:20 UTC, 290 polls, no gap over 11 min) brought the timed switches to 12: +5.84 to +8.34 h after initialisation, median 6.93 h; no run changed afterwards. **Both domains' metadata listed 2 of the 12 runs one poll before the switch** (15 Dec 00Z, 16 Dec 06Z), so the 2026-12-15 rule was unsafe; the first poll's "never before" did not hold. [`docs/m7_spike.md`](../m7_spike.md) §2.1.
 > - `weather_poll.py analyze` gained a check of candidate rules on the timed runs (safe / unknown / fill-in seen). Storing at the listing: 6 / 4 / 2; 30 minutes after: 12 / 0 / 0 (median 7.75 h, max 8.84 h); a fixed 9 h: 12 / 0 / 0.
