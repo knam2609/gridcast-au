@@ -18,6 +18,7 @@ from typing import Any, Literal
 from sqlalchemy import Engine, text
 
 from gridcast.config import PROJECT_ROOT, AppConfig, MarketLimits
+from gridcast.live.layers import first_interval_end, first_issue_time, split_run_init
 from gridcast.timeutils import NEM_TZ, month_bounds_utc, month_hours_utc
 
 # Stand-in for "from the start of the data" in expected-missing ranges.
@@ -129,6 +130,61 @@ GENERATION_CHECKS: tuple[DQCheck, ...] = (
 
 ALL_CHECKS: tuple[DQCheck, ...] = MARKET_CHECKS + WEATHER_CHECKS + AEMO_CHECKS + GENERATION_CHECKS
 
+# M7: the as-received layer (docs/plans/m7_plan.md §2.2). The milestone 1-4 value checks run
+# over the layer's months; their window checks (gaps, rows per month, staleness) would count
+# the future part of the current month and ERA5's normal lag, so the layer has its own, each
+# ending at the latest stored row.
+_LAYER_VALUE_CHECKS = {
+    "ingestion_failures",
+    "duplicate_intervals",
+    "implausible_timestamps",
+    "null_values",
+    "demand_out_of_range",
+    "price_out_of_bounds",
+    "market_flags",
+    "price_adjustments",
+    "price_not_firm",
+    "weather_site_weights",
+    "weather_out_of_range",
+    "weather_run_timing",
+    "weather_clipped_values",
+    "generation_negative",
+    "generation_above_uigf",
+}
+RECEIVED_CHECKS: tuple[DQCheck, ...] = (
+    *(c for c in ALL_CHECKS if c.name in _LAYER_VALUE_CHECKS),
+    DQCheck(
+        "received_market_gaps",
+        "fail",
+        "As-received intervals missing (market or a required supply kind), to the latest stored",
+        "n_missing",
+    ),
+    DQCheck(
+        "received_gfs_runs",
+        "fail",
+        "GFS runs of the layer missing or incomplete, to the latest stored",
+        "n_missing",
+    ),
+    DQCheck(
+        "received_era5_gaps",
+        "fail",
+        "ERA5 hours missing from the layer, to the latest stored",
+        "n_missing",
+    ),
+    DQCheck(
+        "received_revisions",
+        "warn",
+        "As-received rows differing from MMSDM's official rows (revisions, reported)",
+        "n_differing",
+    ),
+    DQCheck(
+        "weather_fetch_revisions",
+        "warn",
+        "Weather fetched again that differs from the stored rows (revisions, reported)",
+        "n_differing",
+    ),
+)
+
 
 @dataclass(slots=True)
 class DQResult:
@@ -165,6 +221,9 @@ def check_params(
         "end_month": end_month,
         "window_start": window_start.to_pydatetime(),
         "window_end": window_end.to_pydatetime(),
+        # M7: where the as-received layer starts; its own run checks only rows from there
+        "layer_first_end": first_interval_end(cfg).to_pydatetime(),
+        "checked_from": None,
         "price_floor": limits.market_floor,
         "fy_start_years": fy_years,
         "fy_caps": [limits.market_price_cap[f"{y}-{(y + 1) % 100:02d}"].value for y in fy_years],
@@ -204,6 +263,11 @@ def weather_params(cfg: AppConfig, start_month: dt.date, end_month: dt.date) -> 
         "plausible_hi": [v.plausible[1] for v in w.variables.values()],
         "run_every_hours": w.forecasts.run_every_hours,
         "publication_delay_seconds": w.forecasts.publication_delay.total_seconds(),
+        # M7's rules (availability_rule, migration 0010)
+        "backfill_delay_seconds": cfg.live.backfill_delay_hours * 3600.0,
+        "live_min_delay_seconds": cfg.live.gfs_meta.min_delay_hours * 3600.0,
+        "live_wait_minutes": cfg.live.gfs_meta.wait_minutes,
+        "gfs_domains": list(cfg.live.gfs_meta.domains),
     }
 
 
@@ -273,6 +337,37 @@ def persist_results(engine: Engine, results: Sequence[DQResult]) -> uuid.UUID:
                 },
             )
     return check_run_id
+
+
+def layer_params(cfg: AppConfig) -> dict[str, Any]:
+    """Bind parameters of the M7 layer checks."""
+    return {
+        "checked_from": first_interval_end(cfg).to_pydatetime(),
+        "layer_first_hour": first_issue_time(cfg).to_pydatetime(),
+        "gfs_split": split_run_init(cfg).to_pydatetime(),
+    }
+
+
+def run_received_checks(
+    engine: Engine,
+    cfg: AppConfig,
+    limits: MarketLimits,
+    regions: Sequence[str],
+    today: dt.date,
+    persist: bool = True,
+) -> list[DQResult]:
+    """M7's checks of the as-received layer, from its first month to ``today``'s month."""
+    first = cfg.live.start.replace(day=1)
+    last = today.replace(day=1)
+    results: list[DQResult] = []
+    for check in RECEIVED_CHECKS:
+        scopes: Sequence[str | None] = regions if check.region_scoped else [None]
+        for region_id in scopes:
+            params = check_params(cfg, limits, region_id, first, last) | layer_params(cfg)
+            results.append(run_check(engine, check, params))
+    if persist:
+        persist_results(engine, results)
+    return results
 
 
 def run_checks(
