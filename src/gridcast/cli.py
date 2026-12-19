@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated
+import json
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 from tabulate import tabulate
@@ -12,6 +13,7 @@ from gridcast.config import get_settings, load_config, load_market_limits
 from gridcast.logs import configure_logging, get_logger
 
 if TYPE_CHECKING:
+    from gridcast.config import AppConfig
     from gridcast.ingestion.daily import MatchCheck
 
 app = typer.Typer(
@@ -469,6 +471,98 @@ def dq_received(regions: RegionsOpt = None) -> None:
         tabulate(table, headers=["check", "region", "status", "violations"], tablefmt="github")
     )
     if any(r.status == "fail" for r in results):
+        raise typer.Exit(code=1)
+
+
+def _live_preflight(cfg: AppConfig) -> str:
+    """The frozen recipes and a clean tree; returns the commit recorded with the fits."""
+    from gridcast.forecasting.ml_backtest import ml_config_hash
+    from gridcast.intervals.freeze import freeze_state
+
+    state = freeze_state(cfg)
+    problems = list(state.problems)
+    if ml_config_hash(cfg) != cfg.backtest.frozen_ml_config_hash:
+        problems.append(f"ML config hash {ml_config_hash(cfg)} is not the frozen one")
+    if state.sha is None:
+        problems.append("not a git checkout (the fit's commit cannot be recorded)")
+    elif state.dirty:
+        problems.append("the working tree has uncommitted changes")
+    if problems:
+        typer.echo("REFUSED: " + "; ".join(problems), err=True)
+        raise typer.Exit(code=1)
+    return str(state.sha)
+
+
+def _print_outcome(outcome: Any) -> None:
+    for name, check in outcome.checks.items():
+        verdict = "PASS" if check["passed"] else "FAIL"
+        detail = {k: v for k, v in check.items() if k not in ("passed", "mismatches")}
+        typer.echo(f"  {name}: {verdict} {json.dumps(detail, default=str)}")
+        for m in check.get("mismatches", []):
+            typer.echo(f"    - {m}")
+    typer.echo(
+        f"stored: batch {outcome.batch_id}, retrain {outcome.label}, model_runs "
+        f"{', '.join(map(str, outcome.run_ids))}; seconds "
+        + ", ".join(f"{k} {v:.0f}" for k, v in outcome.seconds.items())
+    )
+
+
+@app.command("live-continuity")
+def live_continuity(region: Annotated[str, typer.Option(help="Region id")] = "VIC1") -> None:
+    """M7 step 3 (O2): refit the 2026-08-01 retrain (C, then QR) and compare it with the
+    stored holdout outputs exactly; stored as the live model batch, once."""
+    from gridcast.database.engine import get_engine
+    from gridcast.features.inputs import load_context, load_feature_builder
+    from gridcast.live.continuation import ContinuationRefused, live_batches, run_continuity
+
+    cfg = load_config()
+    sha = _live_preflight(cfg)
+    engine = get_engine()
+    if live_batches(engine, region):
+        typer.echo("REFUSED: a live model batch is already stored", err=True)
+        raise typer.Exit(code=1)
+    ctx = load_context(engine, cfg, region)
+    builder = load_feature_builder(engine, cfg, region, ctx=ctx)
+    try:
+        outcome = run_continuity(engine, cfg, region, builder, sha)
+    except ContinuationRefused as exc:
+        typer.echo(f"REFUSED: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"O2, the 2026-08-01 refit: {'PASS' if outcome.passed else 'FAIL'}")
+    _print_outcome(outcome)
+    if not outcome.passed:
+        raise typer.Exit(code=1)
+
+
+@app.command("live-retrain")
+def live_retrain(
+    day: Annotated[str, typer.Argument(help="Retrain NEM date, e.g. 2026-11-01")],
+    region: Annotated[str, typer.Option(help="Region id")] = "VIC1",
+) -> None:
+    """M7: fit a scheduled retrain (C, then QR) on the as-received layer, once ERA5 covers
+    its cutoff, and add it to the live model batch."""
+    from gridcast.database.engine import get_engine
+    from gridcast.features.inputs import load_context, load_feature_builder
+    from gridcast.live.continuation import ContinuationRefused, continuity_batch, run_retrain
+
+    cfg = load_config()
+    sha = _live_preflight(cfg)
+    engine = get_engine()
+    try:
+        continuity_batch(engine, region)
+    except ContinuationRefused as exc:
+        typer.echo(f"REFUSED: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    ctx = load_context(engine, cfg, region)
+    builder = load_feature_builder(engine, cfg, region, ctx=ctx)
+    try:
+        outcome = run_retrain(engine, cfg, region, builder, day, sha)
+    except ContinuationRefused as exc:
+        typer.echo(f"REFUSED: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"retrain {day}: {'stored' if outcome.passed else 'stored, with a FAILED check'}")
+    _print_outcome(outcome)
+    if not outcome.passed:
         raise typer.Exit(code=1)
 
 
