@@ -10,12 +10,14 @@
 
 **Step 1 (the spike, 2026-12-13/14):** measurements in [`docs/m7_spike.md`](../m7_spike.md). In its question round the user chose every recommendation: Docker Desktop raised to 16 GB and 8 CPUs, the v2 detectors rerun in full once per issue time, and retrains that wait for ERA5 and run the frozen code unchanged (§1, "Decided in step 1"). CQR takes the incremental driver by §2.1's rule. At the frozen 6-hour mark, Open-Meteo's Previous Runs API had not yet switched to the new run; after a poll timed the switch, a second question round (2026-12-15, every recommendation again) set the live weather rule. After a second poll, a third round (2026-12-19, every recommendation) changed it to: a run is stored 30 minutes after both GFS domains' metadata list it, the backfill assumes 8 hours, and a refetch alarms on any difference.
 
+**Step 3 (question round, 2026-12-20):** a probe found that inside a Linux container the frozen v2 scores and LightGBM's early-stopping MAEs differ in their last bits from the stored outputs, all computed on macOS, while on the host everything reproduces exactly ([`docs/m7_spike.md`](../m7_spike.md) §8). The user chose the recommendation: **the worker runs on the host** under launchd; Postgres, the API and the dashboard stay in Compose (§1, "Decided in step 3").
+
 ## 1. Decisions (agreed 2026-12-13)
 
 | Topic | Decision |
 |---|---|
 | Scope | **The full stack live:** LightGBM C, its CQR intervals as M5 serves them (rearranged), the price baselines and the v2 anomaly detectors. Published to the serving tables, so the API and the dashboard show them. The recipes stay frozen, and retrains follow the frozen quarterly schedule |
-| Where | **This Mac, in Compose:** a `live` worker service beside Postgres and the API, with data on the SSD. Gaps when the Mac, Docker or the SSD is off are recorded, not hidden. **Step 1:** the Docker VM is raised to 16 GB and 8 CPUs (the user's setting), because a retrain (4.84 GB) and a whole v2 rerun (5.54 GB) do not fit in 4 GB; retrains run in Compose too |
+| Where | **This Mac, in Compose:** a `live` worker service beside Postgres and the API, with data on the SSD. Gaps when the Mac, Docker or the SSD is off are recorded, not hidden. **Step 1:** the Docker VM is raised to 16 GB and 8 CPUs (the user's setting), because a retrain (4.84 GB) and a whole v2 rerun (5.54 GB) do not fit in 4 GB; retrains run in Compose too. **Step 3: the worker (cycles and retrains) runs on the host instead,** under launchd, because only macOS reproduces the frozen outputs exactly ("Decided in step 3") |
 | Period | **Backfill from 1 Oct 2026** with the same code the live worker runs, then live. The judged period P is issue times **1 Oct 2026 00:00 → 28 Feb 2027 23:30 NEM** (7,248 issue times): spring and summer, and the 2027-02-01 retrain |
 | Judging | **Pre-registered, judged once,** like the M2–M4 holdouts. The judgment runs **once AEMO's MMSDM archive for February 2027 is published** (expected mid to late March 2027), so the actuals come from AEMO's official archive. Monitoring keeps reporting after it |
 | Accuracy criteria | **M2–M4's, re-applied** on P: S1, S2, U1, U2, A1 (§3). They compare with baselines in the same period, so the season mix does not bias them. The holdout's level is reported beside them |
@@ -67,6 +69,12 @@
 | How a weather row records its rule | M2's `weather_run_timing` check assumes one fixed delay | **A column `availability_rule` on `weather_forecasts`:** `fixed_6h` (M2's rows), `fixed_8h` (the backfill), `meta_30min` (live); and each ingestion run records its source (`open_meteo_backfill`, `open_meteo_live`). The data check and the live delay report read the rule directly; the frozen loader names its columns and ignores it. Rejected: the source alone (every check and report would need a join) |
 | Refetches and revisions | Refetches: GFS about 6 h after storing (`weather_revised`), at the judgment; ERA5 (preliminary values can be revised) | **A fetch log with full copies:** tables `weather_forecast_fetches` and `weather_observation_fetches` hold every other fetch of a stored key (key, `fetched_at`, ingestion run, values). The stored rows never change; the alarm and the revision report compare by SQL. About 240 GFS rows a day for the 6-hour refetch (5 sites × 2 offsets × 6 hours × 4 runs). Rejected: the differences only (a matching refetch would keep nothing to recheck); raw responses on the SSD (comparisons need a parser) |
 
+**Decided in step 3's question round (2026-12-20; the user chose the recommendation).** Measured in a container built from the API image (Linux, the same `uv.lock`) and on the host; [`docs/m7_spike.md`](../m7_spike.md) §8.
+
+| Topic | Measured | Decision |
+|---|---|---|
+| Where the worker and the retrains run | **In the container:** a 2026-08-01 C refit gave `holdout_main`'s rows, choices, tree counts, trees and fold forecasts (2,928 issue times), but the candidates' early-stopping MAEs differed in the last digits (9–15 of 16 per band, relative ≤ 4.3e-15), also with 12 OpenMP threads, and between two container runs (6 of 16). CQR reproduced runs 86 and 97 exactly (bounds, 156 selections, 3,744 scores). v2 kept its tiers, events and month models, but its scores differed in the last bits (D6 on 404,753 of 420,768 development rows; 963 + 64 p-values). **On the host:** all of it equal, v2's holdout part (run 108) and CQR's (run 97) included. Container times varied about fourfold between identical runs (the VM's CPUs include slow cores) | **The worker runs on the host:** a launchd agent, which the user installs (like the watcher), runs the cycles and the retrains from a git worktree pinned at the go-live commit, so edits to the working checkout do not reach it; a code change after go-live moves the worktree and is listed (§3.1). Postgres, the API and the dashboard stay in Compose. O2 and O1's batch rerun run on the host too. Rejected: the worker in Compose with O2 amended before it runs (the model, tiers, events and month models judged exactly, the score bits and early-stopping MAEs reported), a disclosed change to a pre-registered criterion |
+
 ## 2. Design
 
 ### 2.1 The cycle
@@ -101,7 +109,7 @@ The worker runs on NEM time (UTC+10, no daylight saving), as AEMO does.
 - **Point (C) and QR:** the 2026-08-01 retrain is refitted with the frozen recipe. Its fit records and its forecasts for the Aug–Sep 2026 issue times must equal those stored by `holdout_main` (C) and run 92 (QR) exactly. Then the 2026-11-01 retrain is fitted on the as-received layer and stored as a new batch. Later retrains are added to the same batch by the worker.
 - **CQR and v2:** a continuous run from the first issue time. Its part up to 30 Sep 2026 must equal the stored holdout outputs exactly: the interval batch of M3's step 6b, and run 108 for v2.
 - These checks are O2. Until they pass, no post-holdout forecast is published.
-- **Where retrains run** is decided in step 1. A retrain inside the 4 GB, 4-CPU Docker VM may run out of memory or take far longer than on the host. If so, the options are re-asked: raise Docker Desktop's limits (the user's setting), or run retrains as a host job that the worker waits for. **Step 1:** a C retrain peaked at 4.84 GB on the host, above the VM's whole memory, so the user raises Docker Desktop to 16 GB and 8 CPUs; retrains run in Compose.
+- **Where retrains run** is decided in step 1. A retrain inside the 4 GB, 4-CPU Docker VM may run out of memory or take far longer than on the host. If so, the options are re-asked: raise Docker Desktop's limits (the user's setting), or run retrains as a host job that the worker waits for. **Step 1:** a C retrain peaked at 4.84 GB on the host, above the VM's whole memory, so the user raises Docker Desktop to 16 GB and 8 CPUs; retrains run in Compose. **Step 3:** retrains, like the cycles, run on the host (§1, "Decided in step 3").
 - **When a live retrain runs (step 1).** The frozen walk-forward trains C, and QR, on the rows every variant of the main set (A, C, D) can use, and D's features are ERA5 at the target. A live retrain therefore starts only once the as-received ERA5 covers its cutoff (about 5–6 days after its date), with the frozen code unchanged. A test checks that ERA5 reached the cutoff before the fit; the fit record stores the rows C alone could use beside the shared rows, so the report shows the mask removed nothing.
 
 ### 2.4 Serving
@@ -136,7 +144,7 @@ Every rule and threshold below is fixed in `configs/base.yaml` before go-live.
 
 Once MMSDM February 2027 is published:
 1. load the official months Oct 2026 → Feb 2027, and AEMO's all-runs forecast archives for the benchmark;
-2. run `gridcast evaluate-post-holdout` once (locked). It runs O1's batch rerun, collects O2–O5 from their stored records, and scores S1, S2, U1, U2 and A1;
+2. run `gridcast evaluate-post-holdout` once (locked), on the host, where the worker runs (step 3). It runs O1's batch rerun, collects O2–O5 from their stored records, and scores S1, S2, U1, U2 and A1;
 3. write `reports/m7_live.md` with `gridcast report-m7`.
 
 ## 3. Success criteria (pre-registered)
@@ -226,7 +234,7 @@ Once MMSDM February 2027 is published:
      - `generation_above_uigf` 10 (solar, up to 34.2 MW; milestone 1's run shows 707 over the history).
      Milestone 1's run is unchanged except `daily_report_days` 288 → 0: 1 Oct is now the layer's.
 3. **The continuation (O2):** the refits and the 2026-11-01 retrain (C and QR), and the continuous CQR and v2 runs, with their reproduction checks. Nothing is scored.
-4. **The live engine and the backfill:** the cycle, publishing to the `post` split, the Compose `live` service and its Make targets, retrain automation; the backfill from 1 Oct 2026 through the same cycle code. API (`post` split, monitoring endpoints, regenerated OpenAPI contract) and dashboard (the Monitoring page).
+4. **The live engine and the backfill:** the cycle, publishing to the `post` split, the worker as a launchd agent on the host (step 3; `make live-install`, which the user runs) and its Make targets, retrain automation; the backfill from 1 Oct 2026 through the same cycle code. API (`post` split, monitoring endpoints, regenerated OpenAPI contract) and dashboard (the Monitoring page).
 5. **Monitoring:** the checks and alarms, the thresholds from the holdout (config), `make monitor-status`, the host watcher (`make notify-install`), and `gridcast monitor-selftest`. Its run (O5) is stored before go-live.
 6. **Go-live:** start the worker; the 7-day burn-in; the clock's start written into this plan and committed before the burn-in ends. The handoff is updated weekly until the judgment.
 7. **The judgment code:** `gridcast evaluate-post-holdout` (with its lock), the official-month and AEMO-benchmark ingestion, `gridcast report-m7`; tests on synthetic data. Committed before the judgment.
@@ -240,12 +248,13 @@ Once MMSDM February 2027 is published:
   - the 2026-08-01 refit and the 2026-11-01 retrain: on the host, about 12–29 min for C and 1–3 h for QR per retrain, from the holdout logs. Inside the Docker VM, measured in step 1;
   - each live cycle: measured in step 1; the budget is 10 minutes.
   - **Step 1 (host, all cores):** one cycle's forecast 4.5 s warm (8.1 s cold); a whole v2 rerun 61.8 s; a LightGBM C retrain 708 s. The backfill at one cycle per issue time would take about 3,800 × (4.5 + 62) s ≈ 70 h if v2 ran at every issue time. **Open for step 4's question round:** running v2 once over the backfilled period instead, which the detectors' causality (A5) should make equal, checked by a test. Times inside the 8-CPU VM are measured in step 4.
-- **Memory (step 1, host):** a cycle's forecast 1.74 GB, a whole v2 rerun 5.54 GB, a whole CQR rerun 5.88 GB (the incremental driver should need less), a C retrain 4.84 GB. Hence the 16 GB VM.
+- **Memory (step 1, host):** a cycle's forecast 1.74 GB, a whole v2 rerun 5.54 GB, a whole CQR rerun 5.88 GB (the incremental driver should need less), a C retrain 4.84 GB. Hence the 16 GB VM. **Step 3:** the worker runs on the host (24 GB), so the VM holds only Postgres, the API and the dashboard.
 - **Disk:** small. A day of serving rows is 48 issue times × 288 leads per product, against the 63.4M rows M5 published.
 
 ## 6. Risks
 
-- **This Mac's uptime.** Any outage of the Mac, Docker or the SSD (exFAT over USB) counts against O4. A gap longer than the current reports' two days is caught up from the daily archive, a day later (step 1: at about 01:00 NEM two days after the day).
+- **This Mac's uptime.** Any outage of the Mac, Docker or the SSD (exFAT over USB) counts against O4. **Step 3:** the worker runs on the host and needs Docker only for Postgres.
+- **The platform (step 3).** Only macOS reproduces the frozen outputs exactly (`docs/m7_spike.md` §8). An update of macOS, or of the worker worktree's environment, could change last bits the same way; the environment is pinned by `uv.lock` in the worktree, and a change is listed with its date (§3.1), with O1 showing whether it changed an output. A gap longer than the current reports' two days is caught up from the daily archive, a day later (step 1: at about 01:00 NEM two days after the day).
 - **The Docker VM's 4 GB and 4 CPUs** may not fit a retrain (the last C retrain trained on 8,005,408 rows). Step 1 measures this before anything is built. **Step 1:** it does not fit (4.84 GB); the VM is raised to 16 GB and 8 CPUs.
 - **ERA5 is about 5 days late** (step 1), so each live retrain waits about 5–6 days for it. If Open-Meteo's ERA5 falls further behind, the previous models serve longer; the delay is recorded and reported.
 - **Open-Meteo:**

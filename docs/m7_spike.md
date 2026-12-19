@@ -1,6 +1,6 @@
 # M7 step 1: spike (live feeds, rerun cost, retrains)
 
-Run on 2026-12-13, after the M7 plan and **before any post-holdout forecast, score or model existed**. The scripts are in [`scripts/spikes/m7/`](../scripts/spikes/m7/); every number below is copied from their output (commands in §7). The spike is informal: nothing it measured is a criterion of [`plans/m7_plan.md`](plans/m7_plan.md) §3.
+Run on 2026-12-13, after the M7 plan and **before any post-holdout forecast, score or model existed**. §8 was added in step 3 (2026-12-19/20), before step 3's question round: the same kind of measurement, on where the worker runs. The scripts are in [`scripts/spikes/m7/`](../scripts/spikes/m7/); every number below is copied from their output (commands in §7). The spike is informal: nothing it measured is a criterion of [`plans/m7_plan.md`](plans/m7_plan.md) §3.
 
 **What post-holdout data was touched.** Dispatch rows of 11 Dec 2026 were compared for equality: only the counts of equal and differing values were printed, no value. The weather snapshots were compared the same way. ERA5's last available hour was read. No post-holdout demand, price, forecast or score was printed or looked at.
 
@@ -242,6 +242,38 @@ uv run python scripts/spikes/m7/stream_reruns.py cqr                 # about 10 
 uv run python scripts/spikes/m7/stream_reruns.py v2                  # about 1 min
 uv run python scripts/spikes/m7/cycle_timing.py
 uv run python scripts/spikes/m7/retrain_probe.py
+uv run python scripts/spikes/m7/stream_parity.py cqr|v2|mask         # §8, about 10 / 1 / 1 min
+uv run python scripts/spikes/m7/retrain_probe.py --no-forecast --dump fits.json  # §8
+uv run python scripts/spikes/m7/stream_parity.py diff-fits fits.json
+```
+
+§8's container runs used the API image on the Compose network (the data root mounted read-only, also at its host path for the M4 run records), for example:
+
+```
+docker run --rm --network gridcast-au_default -e GRIDCAST_DATABASE_URL=... -e GRIDCAST_DATA_ROOT=/data \
+  -v <data root>:/data:ro -v <data root>:<data root>:ro -v "$PWD/scripts/spikes/m7:/probe:ro" \
+  gridcast-api python /probe/stream_parity.py v2
 ```
 
 The current reports hold about two days, so `compare` works for a day whose files were cached while listed. The database must be running (`make db-up`).
+
+## 8. Step 3: the container against the host
+
+Measured on 2026-12-19/20, before step 3's question round, to see whether the continuation's checks (O2) can pass where step 1 put the worker: inside a Compose container. The stored outputs being reproduced were all computed on the host (macOS, arm64). Nothing post-holdout was computed: every run below ends on 30 Sep 2026.
+
+**Where.** *Container:* the API image (`gridcast-api`, Debian `python:3.12-slim`, linux/arm64, the same `uv.lock`, LightGBM 4.7.0), run once with `docker run` on the Compose network, the data root mounted read-only; the Docker VM has 8 CPUs and 15.35 GiB. *Host:* the project's uv environment. The Mac is an Apple M6 with 12 cores of three kinds (2 "Super", 4 Performance, 6 Efficiency).
+
+| What | Container (Linux) | Host (macOS) |
+|---|---|---|
+| LightGBM C refit, 2026-08-01 (`retrain_probe.py`) | Rows, choices, every candidate's tree count, the refit trees and the fold's forecasts (2,928 issue times) **equal** `holdout_main`'s. The candidates' early-stopping MAEs **differ in the last digits**: 9, 14, 14 and 15 of 16 per band (relative 1.6e-16 to 4.3e-15) | Fit records and forecasts equal (§4) |
+| The same, with 12 OpenMP threads (band h007-024) | 5 of 16 MAEs differ (relative ≤ 3.5e-16) | — |
+| The same band, a second 8-thread container run | 12 of 16 differ from the stored; **6 of 16 differ from the first container run** | — |
+| CQR, dev + holdout (`stream_parity.py cqr`) | Bounds equal to run 86 and run 97; the 156 selections equal; all 3,744 selection scores equal bit for bit. 674.3 s | The same, all equal. 503.9 s |
+| v2, dev + holdout (`stream_parity.py v2`) | Tiers, events and month models equal. **Scores differ in the last bits:** before the holdout, D4 on 128,021 rows, D5 on 24,462, D6 on 404,753 (of 420,768); p-values on 963 (D4) and 64 (D5) rows. Over the whole run against run 108: D4 161,837, D5 45,919, D6 508,344 (of 525,888); p-values 984 and 113 | Everything equal: run 106's development part, and run 108's 525,888 intervals and 59 month models |
+
+- **Why (likely; not isolated further).** LightGBM sums its validation metric across OpenMP threads, and the Linux wheel uses GCC's OpenMP (the image installs `libgomp1` for it), which can add the threads' partial sums in the order they finish: that fits a sum whose last bits change between two runs and with the thread count. On the host the same fits have given the same sums on every run since M2. The trees did not change: neither the histograms nor the refit (a fixed tree count, no validation set) read that sum, so only an early-stopping or selection decision within about 1e-15 of a tie could change them. v2's detectors take `arcsinh`, logarithms, square roots and a covariance estimate, whose last bits can differ between the two platforms' maths libraries; a p-value changes where two scores were within those bits. CQR adds, subtracts and compares only, and reproduces on both.
+- **Timing in the container varied about fourfold between identical runs** (the C refit: 495 s, then 1,537 s; the first band 129.5 s, then 718.9 s), because the VM's 8 CPUs include some of the Mac's slow cores and OpenMP waits for the slowest thread. The host took 708 s (§4).
+- **Also found.** With only the served models (LightGBM C and the three baselines), the actual's mask is the same as M2's nine-model common mask on all 19,768,320 stored pairs (`stream_parity.py mask`: run 2 14,722,560 pairs, holdout_main 5,045,760; 0 differ), so post-holdout intervals do not need A, D or ridge. The M4 run records hold the host's absolute paths (`/Volumes/BIWIN/...`), so a container must mount the data root there as well.
+- **Consequence:** as written ("exactly"), O2 can pass only on the host. **Decided in step 3's question round (2026-12-20; the user chose the recommendation):** the worker, cycles and retrains, runs on the host (plan §1, "Decided in step 3").
+
+The outputs are in `<data root>/interim/m7_step3_platform/`.

@@ -2,6 +2,15 @@
 
 Read this, then [`m7_plan.md`](m7_plan.md). For the M6 history, see [`m6_handoff.md`](m6_handoff.md) and [`m6_plan.md`](m6_plan.md).
 
+> **Update, 2026-12-20 (step 3's question round: the worker moves to the host; local, not pushed):**
+> - **A probe before the round** ([`docs/m7_spike.md`](../m7_spike.md) §8; `scripts/spikes/m7/retrain_probe.py --dump`, `stream_parity.py`), in a container built from the API image (Linux, the same `uv.lock`) and on the host:
+>   - the 2026-08-01 C refit in the container gave `holdout_main`'s trees, choices and fold forecasts, but its early-stopping MAEs differed in the last digits, and differed again between two container runs;
+>   - CQR reproduced runs 86 and 97 exactly in both;
+>   - v2 in the container kept its tiers, events and month models, but its scores differed in the last bits (about 1,000 p-values changed); on the host it equals runs 106 and 108 in full.
+> - **The user chose the recommendation:** the worker (cycles and retrains) runs **on the host** under launchd, from a git worktree pinned at the go-live commit; Postgres, the API and the dashboard stay in Compose. O2 and O1's batch rerun run on the host. Plan §1 ("Decided in step 3"), §2.3, §2.6, §4 step 4, §5, §6.
+> - **Also found:** the served models (LightGBM C and the three baselines) give the same mask as M2's nine models on all 19,768,320 stored pairs, so post-holdout intervals need no A, D or ridge forecasts. The M4 run records hold absolute host paths.
+> - **Next: step 3's build** (on the host): the C and QR continuation (the 2026-08-01 refit checked against `holdout_main` and run 92; the 2026-11-01 retrain stored as a new batch), the CQR replay through the incremental driver checked against runs 86 and 97 with its state saved at 30 Sep 2026, and v2's continuous run checked against runs 106 and 108.
+
 > **Update, 2026-12-19 (step 2 done: the data layers and the backfill; local, not pushed):**
 > - **Commits 2a–2e:** migration 0010 and the `live:` config with the guard; the market and supply loaders; the weather loaders; the official loader and the layer's data checks; the CLI (`gridcast ingest-received`, `refetch-era5`, `ingest-official`, `dq-received`; `make ingest-received`, `ingest-official MONTHS=…`, `dq-received`).
 > - **On the main database:**

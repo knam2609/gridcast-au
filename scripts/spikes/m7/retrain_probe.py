@@ -1,6 +1,7 @@
 """M7 step 1: the time and memory of one frozen-recipe LightGBM C retrain (plan §2.3, §6).
 
 usage: uv run python scripts/spikes/m7/retrain_probe.py [--retrain 2026-08-01] [--no-forecast]
+                                                       [--bands h007-024,...] [--dump FILE]
 
 Mirrors :func:`gridcast.forecasting.walkforward.run_walk_forward` for one retrain and the
 LightGBM C spec only. As in the frozen main set, the training rows are those every variant of
@@ -10,7 +11,10 @@ and refitted, then the fold's issue times are forecast.
 
 Checks, against ``holdout_main`` (the frozen M2 holdout batch): the fit records of that retrain
 (the fields M2's reproduction compares) and the fold's forecasts, bit for bit. Prints timings
-per phase, peak memory and the check results; nothing is written or stored.
+per phase, peak memory and the check results; nothing is stored. ``--bands`` fits only the named
+lead bands (and compares only their records); ``--dump`` writes the stored and the new records
+(the compared fields) to a JSON file, for a field-by-field diff (step 3: the container against
+the host; docs/m7_spike.md §8).
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ import resource
 import sys
 import time
 from dataclasses import asdict
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -60,7 +65,10 @@ def main() -> int:
     )
     parser.add_argument("--retrain", default="2026-08-01", help="NEM date")
     parser.add_argument("--no-forecast", action="store_true")
+    parser.add_argument("--bands", help="comma-separated band keys, e.g. h007-024 (default: all)")
+    parser.add_argument("--dump", help="write the stored and new fit records to this JSON file")
     args = parser.parse_args()
+    only = set(args.bands.split(",")) if args.bands else None
 
     cfg = load_config()
     engine = get_engine()
@@ -112,8 +120,10 @@ def main() -> int:
     records = []
     t = time.perf_counter()
     for band in ml.lead_bands:
-        tb = time.perf_counter()
         bkey = band_key(band)
+        if only is not None and bkey not in only:
+            continue
+        tb = time.perf_counter()
         in_band = (horizons >= band[0]) & (horizons <= band[1])
         X, actual = sample.X[rows[in_band]], sample.actual[rows[in_band]]
         model, record = select_and_refit(
@@ -141,7 +151,12 @@ def main() -> int:
     # The fit records against holdout_main's (the fields M2's reproduction compares; the
     # fold's issue-time count is filled in below as run_walk_forward does).
     config = batch_config(engine, cfg, cfg.anomalies.explain.holdout_batch, HOLDOUT_SET)
-    stored = [r for r in config["model_params"]["retrains"] if r["retrain"] == label]
+    fitted_bands = {r.band for r in records}
+    stored = [
+        r
+        for r in config["model_params"]["retrains"]
+        if r["retrain"] == label and r["band"] in fitted_bands
+    ]
 
     def norm(rec: dict) -> dict:
         rec = json.loads(json.dumps(rec, default=str))
@@ -152,10 +167,18 @@ def main() -> int:
         ]
         return out
 
+    if args.dump:
+        with Path(args.dump).open("w") as fh:
+            json.dump(
+                {"stored": [norm(r) for r in stored], "new": [norm(asdict(r)) for r in records]},
+                fh,
+                indent=1,
+                sort_keys=True,
+            )
     ok_records = [norm(r) for r in stored] == [norm(asdict(r)) for r in records]
     print(f"fit records equal holdout_main's ({len(stored)} stored): {ok_records}")
 
-    if not args.no_forecast:
+    if not args.no_forecast and only is None:
         t = time.perf_counter()
         ref = read_stored_batch(
             cfg.data_path(cfg.paths.backtest_dir), cfg.anomalies.explain.holdout_batch, "demand"
