@@ -172,3 +172,25 @@ def test_a_stored_retrain_is_never_refitted(regions: Engine) -> None:
     # The next one passes every gate before the fit (it then needs the builder).
     with pytest.raises(AttributeError):
         cont.run_retrain(regions, load_config(), REGION, None, "2027-02-01", "abc")  # type: ignore[arg-type]
+
+
+def test_the_stream_checks_need_the_batch_and_run_once(regions: Engine) -> None:
+    from gridcast.live import streams
+
+    cfg = load_config()
+    with pytest.raises(cont.ContinuationRefused, match="live-continuity"):
+        streams.run_stream_continuity(regions, cfg, REGION, "abc")
+    batch = str(uuid.uuid4())
+    _store(regions, batch, "2026-08-01", "continuity", PASS)
+    streams._insert(
+        regions, batch, streams.V2_NAME, "anomaly", "market", REGION, cfg,
+        {"evaluation_set": cont.LIVE_SET, "role": "continuity", "x": float("nan")}, "abc",
+        None, True,
+    )  # fmt: skip
+    rows = cont.live_batches(regions, REGION)
+    assert [(r["model_name"], r["model_kind"]) for r in rows][-1] == ("anomalies_v2", "anomaly")
+    assert rows[-1]["config"]["x"] is None
+    with pytest.raises(cont.ContinuationRefused, match="already stored"):
+        streams.run_stream_continuity(regions, cfg, REGION, "abc")
+    # The model gate looks at C and QR only.
+    assert cont.continuity_batch(regions, REGION)[0] == batch
