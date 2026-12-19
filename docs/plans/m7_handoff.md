@@ -2,11 +2,14 @@
 
 Read this, then [`m7_plan.md`](m7_plan.md). For the M6 history, see [`m6_handoff.md`](m6_handoff.md) and [`m6_plan.md`](m6_plan.md).
 
+> **Update, 2026-12-20 (step 3 done: the 2026-11-01 retrain is stored; local, not pushed):**
+> - `gridcast live-retrain 2026-11-01` stored C and QR as `model_runs` 115 and 116 in the live model batch, both `success`; ERA5 covered the cutoff; check `qr_point_refit` passed at the 48 issue times of 1 Nov 2026. 77 min on the host (C 19 min, QR 58 min), peak 4.64 GB. Nothing was scored. Details in plan §4, step 3.
+> - **Next: step 4** (the live engine and the backfill), starting with its question round. Open for it: v2 run once over the backfilled period instead of at every issue time (plan §5).
+
 > **Update, 2026-12-20 (step 3: O2 passed; local, not pushed):**
 > - **Built:** `src/gridcast/live/cqr.py` (the incremental CQR driver, 3a), `live/continuation.py` (C and QR at a retrain, the 2026-08-01 refit's checks, scheduled retrains, the live model batch, 3b), `live/streams.py` (the CQR replay and v2's continuous run with their checks, 3c); commands `gridcast live-continuity`, `live-continuity-streams`, `live-retrain DAY`.
 > - **O2 passed in full on the host** (plan §4, step 3): the 2026-08-01 refit equals `holdout_main` (C) and run 92 (QR), records, forecasts and model files; the continuous CQR equals runs 86 and 97, selection scores included; v2 equals runs 106 and 108. Live model batch `cd74f5ca-97f4-4f4f-a015-7e889cb00f49` (`model_runs` 111–114); the CQR states are under `models/<batch>/cqr_lgbm_C/`.
-> - **Running at the time of writing:** `gridcast live-retrain 2026-11-01` (log `<data root>/interim/m7_step3_o2/live_retrain_20261101.log`; about 4 h, from the 2026-08-01 refit's timing).
-> - **Next:** record the 2026-11-01 retrain's result, then step 4 (the live engine and the backfill), with its question round.
+> - **Then running:** `gridcast live-retrain 2026-11-01` (log `<data root>/interim/m7_step3_o2/live_retrain_20261101.log`); its result is in the update above.
 
 > **Update, 2026-12-20 (step 3's question round: the worker moves to the host; local, not pushed):**
 > - **A probe before the round** ([`docs/m7_spike.md`](../m7_spike.md) §8; `scripts/spikes/m7/retrain_probe.py --dump`, `stream_parity.py`), in a container built from the API image (Linux, the same `uv.lock`) and on the host:
