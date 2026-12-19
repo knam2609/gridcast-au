@@ -415,6 +415,7 @@ live:
   # M7 (docs/plans/m7_plan.md): the as-received layer after the holdout. Not part of any
   # frozen hash. The boundaries are also in migration 0010; a unit test checks they agree.
   start: "2026-10-01"                        # NEM day: P's first issue time is 00:00 NEM
+  period_end: "2027-03-01"                   # NEM day after P (plan §3: to 28 Feb 2027 23:30)
   # Step 2's split (plan §1): runs from this one belong to the as-received layer. No
   # holdout issue time can read it under M2's 6 h, and the run before it is usable under
   # 8 h by P's first issue time.

@@ -738,6 +738,9 @@ class LiveConfig(BaseModel):
 
     # First NEM-time day of the post-holdout period P (its first issue time is 00:00 NEM).
     start: dt.date
+    # The NEM-time day after P (exclusive): P's last issue time is 23:30 NEM the day before.
+    # The live CQR's selection schedule runs to it (step 3).
+    period_end: dt.date
     # The first GFS run of the as-received layer (step 2's split, plan §1).
     gfs_split_run_init: dt.datetime
     # The backfill's GFS rule: available_at = run_init + backfill_delay_hours (step 1).

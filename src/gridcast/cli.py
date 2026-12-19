@@ -534,6 +534,30 @@ def live_continuity(region: Annotated[str, typer.Option(help="Region id")] = "VI
         raise typer.Exit(code=1)
 
 
+@app.command("live-continuity-streams")
+def live_continuity_streams(
+    region: Annotated[str, typer.Option(help="Region id")] = "VIC1",
+) -> None:
+    """M7 step 3 (O2): the continuous CQR (through the live driver) and v2 runs to 30 Sep
+    2026, compared exactly with the stored holdout outputs; stored in the live model batch,
+    with each CQR level's state at the holdout's last issue time."""
+    from gridcast.database.engine import get_engine
+    from gridcast.live.continuation import ContinuationRefused
+    from gridcast.live.streams import run_stream_continuity
+
+    cfg = load_config()
+    sha = _live_preflight(cfg)
+    try:
+        outcome = run_stream_continuity(get_engine(), cfg, region, sha)
+    except ContinuationRefused as exc:
+        typer.echo(f"REFUSED: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"O2, the continuous CQR and v2 runs: {'PASS' if outcome.passed else 'FAIL'}")
+    _print_outcome(outcome)
+    if not outcome.passed:
+        raise typer.Exit(code=1)
+
+
 @app.command("live-retrain")
 def live_retrain(
     day: Annotated[str, typer.Argument(help="Retrain NEM date, e.g. 2026-11-01")],

@@ -357,25 +357,26 @@ def live_batches(engine: Engine, region_id: str) -> list[dict[str, Any]]:
         rows = conn.execute(
             text(
                 """
-                SELECT run_id, batch_id::text AS batch, model_name, status, config
+                SELECT run_id, batch_id::text AS batch, model_name, model_kind, status, config,
+                       artifact_path
                 FROM model_runs
-                WHERE region_id = :r AND target = :t AND config->>'evaluation_set' = :es
+                WHERE region_id = :r AND config->>'evaluation_set' = :es
                 ORDER BY run_id
                 """
             ),
-            {"r": region_id, "t": TARGET, "es": LIVE_SET},
+            {"r": region_id, "es": LIVE_SET},
         ).all()
     return [dict(r._mapping) for r in rows]
 
 
-def _jsonable(value: Any) -> Any:
+def jsonable(value: Any) -> Any:
     """``value`` with NaN and infinite floats as None (``jsonb`` has no NaN)."""
     if isinstance(value, float):
         return value if np.isfinite(value) else None
     if isinstance(value, Mapping):
-        return {k: _jsonable(v) for k, v in value.items()}
+        return {k: jsonable(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
-        return [_jsonable(v) for v in value]
+        return [jsonable(v) for v in value]
     return value
 
 
@@ -412,7 +413,7 @@ def _insert(
                 "region": region_id,
                 "start": retrain.to_pydatetime(),
                 "holdout": holdout_start.to_pydatetime(),
-                "config": json.dumps(_jsonable(config), default=str, allow_nan=False),
+                "config": json.dumps(jsonable(config), default=str, allow_nan=False),
                 "sha": sha,
                 "artifact": artifact,
                 "status": "success" if passed else "failed",
@@ -627,7 +628,10 @@ def continuity_batch(engine: Engine, region_id: str) -> tuple[str, list[dict[str
     batches = {r["batch"] for r in rows}
     if len(batches) != 1:
         raise ContinuationRefused(f"{len(batches)} live model batches are stored")
-    first = [r for r in rows if r["config"].get("role") == "continuity"]
+    models = (POINT_MODEL, RUN_NAME)
+    first = [
+        r for r in rows if r["config"].get("role") == "continuity" and r["model_name"] in models
+    ]
     names = {r["model_name"] for r in first}
     if names != {POINT_MODEL, RUN_NAME} or any(r["status"] != "success" for r in first):
         raise ContinuationRefused("the 2026-08-01 refit did not pass O2 for C and QR")
