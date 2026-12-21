@@ -4,8 +4,8 @@
 --   * `forecasts` (LightGBM C and the two price baselines) and `forecast_intervals` (CQR,
 --     rearranged) hold its rows under the post runs: model_runs rows whose
 --     config ->> 'evaluation_set' is 'post', made once by `gridcast live-backfill`;
---   * `post_quantiles` holds the six sorted QR quantiles each cycle computed (v2's band reads
---     the outer two; the CQR stream read each level's pair);
+--   * `post_quantiles` holds the six sorted QR quantiles each cycle computed and whether the
+--     pair was served (v2's band reads the outer two; the CQR stream read each level's pair);
 --   * `live_cycles` records every published issue time: the retrain that served it, what it
 --     read, the rows it wrote, the CQR selections it made and whether the states were saved;
 --   * `publications` and `anomalies` accept the split 'post'.
@@ -32,6 +32,9 @@ CREATE TABLE post_quantiles (
     q750       real NOT NULL,
     q900       real NOT NULL,
     q975       real NOT NULL,
+    -- C and M2's three demand baselines exist for the pair: CQR's mask, and (with the actual)
+    -- the pairs v2's band reads.
+    served     boolean NOT NULL,
     PRIMARY KEY (run_id, issue_time, target_end),
     CONSTRAINT post_quantiles_future_chk CHECK (target_end > issue_time),
     CONSTRAINT post_quantiles_sorted_chk CHECK (

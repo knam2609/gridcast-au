@@ -104,8 +104,8 @@ def _quantiles(db: Engine, run: int, values: tuple[float, ...], target: str = TA
             text(
                 """
                 INSERT INTO post_quantiles (run_id, region_id, issue_time, target_end, horizon,
-                                            q025, q100, q250, q750, q900, q975)
-                VALUES (:r, 'VIC1', :i, :t, 1, :a, :b, :c, :d, :e, :f)
+                                            q025, q100, q250, q750, q900, q975, served)
+                VALUES (:r, 'VIC1', :i, :t, 1, :a, :b, :c, :d, :e, :f, true)
                 """
             ),
             {"r": run, "i": ISSUE, "t": target, **dict(zip("abcdef", values, strict=True))},

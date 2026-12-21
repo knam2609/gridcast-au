@@ -89,6 +89,16 @@ def test_timestamps_use_the_postgres_epoch() -> None:
     assert pg_us == 0
 
 
+def test_booleans_travel_as_one_byte() -> None:
+    layout = RowLayout((("h", "smallint"), ("ok", "boolean")))
+    values = {"h": np.array([1, 2, 3], np.int16), "ok": np.array([True, False, True])}
+    payload = encode(layout, values)
+    # header, per row: field count (2) + length (4) + smallint (2) + length (4) + byte (1)
+    assert len(payload) == len(HEADER) + 3 * (2 + 4 + 2 + 4 + 1) + len(TRAILER)
+    back = decode(layout, payload)
+    assert back["ok"].dtype == np.bool_ and back["ok"].tolist() == [True, False, True]
+
+
 def test_empty_payload_decodes_to_no_rows() -> None:
     layout = RowLayout((("t", "timestamptz"), ("v", "real")))
     back = decode(layout, encode(layout, {"t": np.empty(0, np.int64), "v": np.empty(0)}))

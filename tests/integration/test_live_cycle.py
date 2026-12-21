@@ -90,6 +90,11 @@ def test_issue_times_are_published_in_order_and_read_back(
     assert counts[f"forecasts:{runs['price_persistence']}"] == 3 * H
     assert counts["intervals"] == 3 * H - 1
     assert counts["quantiles"] == 3 * H
+    with db.connect() as conn:
+        unserved = conn.execute(
+            text("SELECT issue_time, horizon FROM post_quantiles WHERE NOT served")
+        ).all()
+    assert [(pd.Timestamp(i), h) for i, h in unserved] == [(fc.times[1], 4)]  # no C there
     assert counts["cycles"] == 3
     with db.connect() as conn:
         span = conn.execute(

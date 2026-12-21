@@ -60,6 +60,7 @@ SQL_TYPE = {
     "smallint": "smallint",
     "real": "real",
     "double": "double precision",
+    "boolean": "boolean",
 }
 
 
@@ -73,27 +74,35 @@ class CycleRefused(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class PostTable:
-    """One published product of the post split: its run, table and value columns."""
+    """One published product of the post split: its run, table and value columns (name,
+    COPY kind)."""
 
     product: str
     model_name: str
     model_kind: str
     target: str
     table: str
-    columns: tuple[str, ...]
-    kind: str  # "double" (points) or "real" (bounds, quantiles)
+    columns: tuple[tuple[str, str], ...]
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(name for name, _ in self.columns)
 
 
+def _cols(names: tuple[str, ...], kind: str) -> tuple[tuple[str, str], ...]:
+    return tuple((n, kind) for n in names)
+
+
+POINTS = _cols(POINT_COLUMNS, "double")
 POST_TABLES: tuple[PostTable, ...] = (
-    PostTable("demand_point", "lgbm_C", "ml", "demand", "forecasts", POINT_COLUMNS, "double"),
+    PostTable("demand_point", "lgbm_C", "ml", "demand", "forecasts", POINTS),
     PostTable(
         "demand_interval",
         "cqr_lgbm_C_rearranged",
         "interval",
         "demand",
         "forecast_intervals",
-        INTERVAL_COLUMNS,
-        "real",
+        _cols(INTERVAL_COLUMNS, "real"),
     ),
     PostTable(
         "demand_quantiles",
@@ -101,27 +110,10 @@ POST_TABLES: tuple[PostTable, ...] = (
         "interval",
         "demand",
         "post_quantiles",
-        QUANTILE_COLUMNS,
-        "real",
+        (*_cols(QUANTILE_COLUMNS, "real"), ("served", "boolean")),
     ),
-    PostTable(
-        "price_persistence",
-        "persistence",
-        "baseline",
-        "price",
-        "forecasts",
-        POINT_COLUMNS,
-        "double",
-    ),
-    PostTable(
-        "price_median_profile",
-        "median_profile",
-        "baseline",
-        "price",
-        "forecasts",
-        POINT_COLUMNS,
-        "double",
-    ),
+    PostTable("price_persistence", "persistence", "baseline", "price", "forecasts", POINTS),
+    PostTable("price_median_profile", "median_profile", "baseline", "price", "forecasts", POINTS),
 )
 
 
@@ -302,7 +294,8 @@ def cycle_rows(
     by: dict[str, dict[str, np.ndarray]] = {
         "demand_point": {"point": fc.point[k]},
         "demand_interval": {c: np.asarray(bounds[c], np.float32) for c in INTERVAL_COLUMNS},
-        "demand_quantiles": {c: fc.quantiles[c][k] for c in QUANTILE_COLUMNS},
+        "demand_quantiles": {c: fc.quantiles[c][k] for c in QUANTILE_COLUMNS}
+        | {"served": fc.served[k]},
     }
     for product in PRICE_PRODUCTS:
         by[product] = {"point": fc.price[product][k]}
@@ -313,7 +306,8 @@ def _present(values: Mapping[str, np.ndarray]) -> np.ndarray:
     """Leads with every column finite (a pair with any missing value is not published)."""
     ok = np.ones(len(next(iter(values.values()))), dtype=bool)
     for v in values.values():
-        ok &= np.isfinite(v)
+        if v.dtype.kind == "f":
+            ok &= np.isfinite(v)
     return ok
 
 
@@ -321,7 +315,7 @@ def _layout(t: PostTable, with_target: bool) -> RowLayout:
     head: tuple[tuple[str, str], ...] = (("issue_time", "timestamptz"),)
     if with_target:
         head += (("target_end", "timestamptz"),)
-    return RowLayout((*head, ("horizon", "smallint"), *((c, t.kind) for c in t.columns)))
+    return RowLayout((*head, ("horizon", "smallint"), *t.columns))
 
 
 def _stage_rows(issue: pd.Timestamp, values: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
@@ -361,7 +355,7 @@ def insert_cycle(
             )
         )
         copy_in(cur, STAGE, layout, stage)
-        cols = sql.SQL(", ").join(sql.Identifier(c) for c in t.columns)
+        cols = sql.SQL(", ").join(sql.Identifier(c) for c in t.names)
         cur.execute(
             sql.SQL(
                 """
@@ -383,6 +377,8 @@ def insert_cycle(
 
 
 def _bits(values: np.ndarray, kind: str) -> np.ndarray:
+    if kind == "boolean":
+        return np.asarray(values, bool)
     if kind == "double":
         return np.asarray(values, np.float64).view(np.uint64)
     return np.asarray(values, np.float32).view(np.uint32)
@@ -418,8 +414,8 @@ def read_back(
                     want["issue_time"] + want["horizon"].astype(np.int64) * step_us,
                 )
             )
-            for c in t.columns:
-                same &= bool(np.array_equal(_bits(stored[c], t.kind), _bits(want[c], t.kind)))
+            for c, kind in t.columns:
+                same &= bool(np.array_equal(_bits(stored[c], kind), _bits(want[c], kind)))
             if not same:
                 raise CycleRefused(f"{t.product} at {issue}: the stored rows differ")
             out[t.product] = {"rows": len(want["horizon"])}
