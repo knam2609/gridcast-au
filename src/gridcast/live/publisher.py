@@ -55,8 +55,11 @@ def market_last(engine: Engine, region_id: str) -> pd.Timestamp | None:
 class Publisher:
     """Publishes the due issue times of one region."""
 
-    def __init__(self, engine: Engine, cfg: AppConfig, region_id: str, sha: str) -> None:
+    def __init__(
+        self, engine: Engine, cfg: AppConfig, region_id: str, sha: str, name: str = "cycle"
+    ) -> None:
         self.engine, self.cfg, self.region_id, self.sha = engine, cfg, region_id, sha
+        self.name = name
         self.models = ModelStore(cfg)
         self.drivers: dict[int, CqrDriver] | None = None
 

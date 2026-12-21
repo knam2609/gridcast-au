@@ -643,11 +643,15 @@ def live_worker(
             OpenMeteoClient(cfg.weather.open_meteo, cfg.data_path(cfg.paths.raw_dir)) as om,
         ):
             feeds = worker.Feeds(engine, cfg, _regions(regions), nemweb, om)
-            cycles = []
+            cycles: list[worker.CycleStep] = []
             if mode == "full":
                 from gridcast.live.publisher import Publisher
+                from gridcast.live.retrains import Retrainer
 
-                cycles = [Publisher(engine, cfg, r, sha) for r in _regions(regions)]
+                rs = _regions(regions)
+                suffix = {r: (f"_{r}" if len(rs) > 1 else "") for r in rs}
+                cycles = [Publisher(engine, cfg, r, sha, f"cycle{suffix[r]}") for r in rs]
+                cycles += [Retrainer(engine, cfg, r, name=f"retrain{suffix[r]}") for r in rs]
             typer.echo(f"live worker: mode {mode}, commit {sha}")
             worker.run_worker(
                 engine,

@@ -260,23 +260,27 @@ class WorkerLock:
 
 
 class CycleStep(Protocol):
+    """A step after the feeds (mode full): a region's cycles, its retrains."""
+
+    name: str
+
     def run(self) -> dict[str, Any]: ...
 
 
 def run_tick(
     feeds: Feeds, mode: Mode, clock: Clock = _now, cycles: Sequence[CycleStep] = ()
 ) -> Tick:
-    """The feed steps, then (mode ``full``) each region's cycle step, after the feeds so a
-    cycle reads the newest rows."""
+    """The feed steps, then (mode ``full``) the cycle steps in order (each region's cycles,
+    then its retrains), after the feeds so a cycle reads the newest rows."""
     if mode == "full" and not cycles:
         raise ValueError("mode full needs a cycle step")
     started = clock()
     steps = feeds.run()
     if mode == "full":
-        steps += [
-            run_step("cycle" if len(cycles) == 1 else f"cycle_{k}", c.run)
-            for k, c in enumerate(cycles)
-        ]
+        names = [c.name for c in cycles]
+        if len(set(names)) != len(names):
+            raise ValueError(f"cycle steps need distinct names, not {names}")
+        steps += [run_step(c.name, c.run) for c in cycles]
     return Tick(mode, started, clock(), tuple(steps))
 
 

@@ -172,6 +172,8 @@ def test_the_loop_ticks_on_the_grid_until_stopped(
 
 
 class _Cycle:
+    name = "cycle"
+
     def __init__(self, fail: bool = False) -> None:
         self.fail, self.calls = fail, 0
 
