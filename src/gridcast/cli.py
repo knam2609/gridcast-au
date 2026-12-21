@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
@@ -360,16 +361,8 @@ def ingest_received(
     region_ids = _regions(regions)
     rows: list[list[object]] = []
     with NemwebClient(cfg.sources.mmsdm, cfg.data_path(cfg.paths.raw_dir)) as nemweb:
-        listed = dispatch.archive_days(nemweb, cfg)
-        days = [d for d in listed if d >= cfg.live.start]
-        if days:
-            done = dispatch.stored_days(engine, region_ids, days[0], days[-1])
-            todo = [d for d in days if d not in done]
-            for i in range(0, len(todo), 7):  # a week of daily archives per load
-                for b in dispatch.ingest_daily_archive(
-                    engine, cfg, todo[i : i + 7], region_ids, nemweb
-                ):
-                    rows.append([b.source, b.dataset, f"{b.period_month:%Y-%m}", b.inserted])
+        for b in dispatch.ingest_archive_gaps(engine, cfg, region_ids, nemweb):
+            rows.append([b.source, b.dataset, f"{b.period_month:%Y-%m}", b.inserted])
         for b in dispatch.ingest_current(engine, cfg, region_ids, nemweb):
             rows.append([b.source, b.dataset, f"{b.period_month:%Y-%m}", b.inserted])
     if not skip_weather:
@@ -588,6 +581,125 @@ def live_retrain(
     _print_outcome(outcome)
     if not outcome.passed:
         raise typer.Exit(code=1)
+
+
+@app.command("live-worker")
+def live_worker(
+    mode: Annotated[str, typer.Option(help="feeds: the feeds only (until go-live)")] = "feeds",
+    once: Annotated[bool, typer.Option("--once", help="Run one tick, then exit")] = False,
+    allow_dirty: Annotated[
+        bool, typer.Option("--allow-dirty", help="Trials only: run from a dirty tree")
+    ] = False,
+    regions: RegionsOpt = None,
+) -> None:
+    """M7 step 4: the live worker (launchd runs it from the worktree; plan §2.1).
+
+    One tick every 5 minutes, recorded in live_ticks. Until go-live it runs the feeds only
+    and publishes nothing. Refuses a dirty tree, and a second worker on the same database.
+    """
+    import signal
+
+    from gridcast.database.engine import get_engine
+    from gridcast.ingestion.nemweb import NemwebClient
+    from gridcast.ingestion.open_meteo import OpenMeteoClient
+    from gridcast.intervals.freeze import freeze_state
+    from gridcast.live import worker
+
+    if mode != "feeds":
+        typer.echo("REFUSED: only --mode feeds is built (the cycles come in step 4c)", err=True)
+        raise typer.Exit(code=1)
+    cfg = load_config()
+    state = freeze_state(cfg)
+    if state.sha is None or (state.dirty and not allow_dirty):
+        typer.echo("REFUSED: run from a clean git checkout (the worktree)", err=True)
+        raise typer.Exit(code=1)
+    sha = f"{state.sha}{'+dirty' if state.dirty else ''}"
+    engine = get_engine()
+    lock = worker.WorkerLock(engine)
+    stopping: list[int] = []
+
+    def _stop(signum: int, _frame: object) -> None:
+        stopping.append(signum)
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    while True:  # the database may be starting (Docker after a reboot): wait for it
+        try:
+            got = lock.acquire()
+            break
+        except Exception as exc:
+            if stopping:
+                raise typer.Exit(code=0) from exc
+            typer.echo(f"database not reachable ({type(exc).__name__}); retrying in 60 s", err=True)
+            time.sleep(60)
+    if not got:
+        typer.echo("REFUSED: another live worker holds the lock", err=True)
+        raise typer.Exit(code=1)
+    try:
+        with (
+            NemwebClient(cfg.sources.mmsdm, cfg.data_path(cfg.paths.raw_dir)) as nemweb,
+            OpenMeteoClient(cfg.weather.open_meteo, cfg.data_path(cfg.paths.raw_dir)) as om,
+        ):
+            feeds = worker.Feeds(engine, cfg, _regions(regions), nemweb, om)
+            typer.echo(f"live worker: mode {mode}, commit {sha}")
+            worker.run_worker(
+                engine,
+                cfg,
+                feeds,
+                "feeds",
+                sha,
+                max_ticks=1 if once else None,
+                stop=lambda: bool(stopping),
+            )
+    finally:
+        lock.release()
+
+
+@app.command("live-status")
+def live_status(
+    ticks: Annotated[int, typer.Option(help="How many recent ticks to show")] = 12,
+) -> None:
+    """M7: the worker's recent ticks and the age of each feed."""
+    import pandas as pd
+
+    from gridcast.database.engine import get_engine
+    from gridcast.live import worker
+
+    cfg = load_config()
+    engine = get_engine()
+    now = pd.Timestamp.now(tz="UTC")
+    rows = []
+    for t in worker.recent_ticks(engine, ticks):
+        failed = [s["name"] for s in t["steps"] if not s["ok"]]
+        stored = []
+        for s in t["steps"]:
+            ins = s.get("detail", {}).get("inserted")
+            n = sum(ins.values()) if isinstance(ins, dict) else ins
+            if n:
+                stored.append(f"{s['name']} {n}")
+        secs = (t["finished_at"] - t["started_at"]).total_seconds()
+        rows.append(
+            [
+                t["tick_id"],
+                f"{pd.Timestamp(t['started_at']).tz_convert('UTC'):%Y-%m-%d %H:%M:%S}",
+                t["mode"],
+                (t["git_sha"] or "")[:7],
+                f"{secs:.1f}",
+                "ok" if t["ok"] else "FAILED: " + ", ".join(failed),
+                "; ".join(stored),
+            ]
+        )
+    if rows:
+        typer.echo(
+            tabulate(
+                rows,
+                headers=["tick", "started (UTC)", "mode", "commit", "s", "outcome", "rows stored"],
+                tablefmt="github",
+            )
+        )
+    else:
+        typer.echo("no ticks recorded yet")
+    typer.echo(json.dumps(worker.feed_ages(engine, cfg, now), indent=2))
 
 
 @app.command()

@@ -261,6 +261,27 @@ def archive_days(client: NemwebClient, cfg: AppConfig) -> list[dt.date]:
     return sorted(parse_daily_listing(client.get_text(url), url))
 
 
+def ingest_archive_gaps(
+    engine: Engine,
+    cfg: AppConfig,
+    regions: Sequence[str],
+    client: NemwebClient,
+    days_per_load: int = 7,
+) -> list[StoredBatch]:
+    """Store every day the daily archive lists, from the layer's first day, whose rows are
+    not complete yet (a week of archives per load). Intervals already stored must equal the
+    archive's, so a day the current reports half filled is completed, never changed."""
+    days = [d for d in archive_days(client, cfg) if d >= cfg.live.start]
+    if not days:
+        return []
+    done = stored_days(engine, regions, days[0], days[-1])
+    todo = [d for d in days if d not in done]
+    batches: list[StoredBatch] = []
+    for i in range(0, len(todo), days_per_load):
+        batches += ingest_daily_archive(engine, cfg, todo[i : i + days_per_load], regions, client)
+    return batches
+
+
 # --- The current reports (live, and the backfill's last days) --------------------------------
 
 

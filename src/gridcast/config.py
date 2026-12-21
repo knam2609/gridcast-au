@@ -727,6 +727,21 @@ class GfsMetaConfig(BaseModel):
     wait_minutes: int = Field(ge=0)
     min_delay_hours: float = Field(gt=0)
     timeout_seconds: float = 30.0
+    # A run stored under the live rule is fetched again this long after it was stored, into
+    # the fetch log; the weather_revised alarm compares the two (step 1).
+    refetch_after_hours: float = Field(gt=0)
+
+
+class WorkerConfig(BaseModel):
+    """The live worker's loop (M7 step 4): one tick every ``tick_minutes``, on the grid,
+    ``tick_offset_seconds`` after each boundary."""
+
+    tick_minutes: int = Field(gt=0)
+    tick_offset_seconds: int = Field(ge=0)
+    # Steps that need not run at every tick: the daily archive (fills dispatch gaps older
+    # than the current reports hold) and ERA5 (about 5 days late, daily updates).
+    archive_every_minutes: int = Field(gt=0)
+    era5_every_minutes: int = Field(gt=0)
 
 
 class LiveConfig(BaseModel):
@@ -751,6 +766,7 @@ class LiveConfig(BaseModel):
     # NEMWeb's current five-minute dispatch reports (about two days are listed).
     current_reports_url: str
     gfs_meta: GfsMetaConfig
+    worker: WorkerConfig
 
     @field_validator("gfs_split_run_init")
     @classmethod

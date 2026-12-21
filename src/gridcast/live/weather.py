@@ -16,6 +16,11 @@ published:
   ``live.gfs_meta.wait_minutes``, and never before ``run_init + min_delay_hours``, with
   ``available_at`` = the time of that check.
 
+**The handover** (step 4, §1 "Decided in step 4"): the live poller starts before go-live. A run
+usable under the backfill's rule by the poller's first metadata read (the earliest listing
+recorded) stays the backfill's, stored once it is a day old; every later run follows the live
+rule. Before the first read, every run is the backfill's.
+
 **ERA5** (``weather_observations``): the hours after the last stored one, about 5 days late.
 Only complete hours (every variable) are stored, in order, so a later fill-in of a partial
 hour is never a silent change.
@@ -270,10 +275,31 @@ def _store_forecasts(
     return WeatherLoad(source, "weather_forecasts", run_id, len(frame), inserted, tuple(runs))
 
 
-def backfill_runs(cfg: AppConfig, now: pd.Timestamp) -> list[pd.Timestamp]:
-    """Every run from the split up to the newest one at least the minimum age old."""
+def feeds_start(engine: Engine) -> pd.Timestamp | None:
+    """The live poller's first metadata read (the earliest listing recorded), if any."""
+    with engine.connect() as conn:
+        first = conn.execute(text("SELECT min(first_listed_at) FROM gfs_run_listings")).scalar()
+    return None if first is None else pd.Timestamp(first).tz_convert("UTC")
+
+
+def handover_run(cfg: AppConfig, start: pd.Timestamp | None) -> pd.Timestamp | None:
+    """The newest run the backfill keeps: usable under its rule by ``start``, the poller's
+    first metadata read. ``None`` before the poller has read any (no bound)."""
+    if start is None:
+        return None
+    every = pd.Timedelta(cfg.weather.forecasts.run_every)
+    return (start - pd.Timedelta(hours=cfg.live.backfill_delay_hours)).floor(every)
+
+
+def backfill_runs(
+    cfg: AppConfig, now: pd.Timestamp, last: pd.Timestamp | None = None
+) -> list[pd.Timestamp]:
+    """Every run from the split up to the newest one at least the minimum age old, and no
+    later than ``last`` (the handover) if given."""
     every = pd.Timedelta(cfg.weather.forecasts.run_every)
     newest = (now - pd.Timedelta(hours=cfg.live.backfill_min_run_age_hours)).floor(every)
+    if last is not None:
+        newest = min(newest, last)
     first = split_run_init(cfg)
     if newest < first:
         return []
@@ -288,10 +314,11 @@ def backfill_gfs(
     max_runs: int = 40,
 ) -> list[WeatherLoad]:
     """Store every run of the backfill not stored yet, ``max_runs`` per request, under
-    ``fixed_8h``."""
+    ``fixed_8h``: runs a day old, up to the handover once the live poller has started."""
     now = now or _now()
     done = stored_runs(engine, cfg, split_run_init(cfg))
-    todo = [r for r in backfill_runs(cfg, now) if r not in done]
+    last = handover_run(cfg, feeds_start(engine))
+    todo = [r for r in backfill_runs(cfg, now, last) if r not in done]
     loads = []
     delay = pd.Timedelta(hours=cfg.live.backfill_delay_hours)
     for i in range(0, len(todo), max_runs):
@@ -354,7 +381,8 @@ def due_live_runs(engine: Engine, cfg: AppConfig, now: pd.Timestamp) -> list[pd.
     A run is due once every domain has listed it, or a later run, at least ``wait_minutes``
     before ``now``, and ``now`` is at least ``min_delay_hours`` after its initialisation. A
     run whose own listing was missed (the worker was down) is due once a later one is
-    listed: it was published, and it is stored late, at ``now``.
+    listed: it was published, and it is stored late, at ``now``. Runs up to the handover
+    are the backfill's, never due here.
     """
     meta = cfg.live.gfs_meta
     cutoff = now - pd.Timedelta(minutes=meta.wait_minutes)
@@ -379,10 +407,13 @@ def due_live_runs(engine: Engine, cfg: AppConfig, now: pd.Timestamp) -> list[pd.
             pd.Timedelta(cfg.weather.forecasts.run_every)
         ),
     )
+    every = pd.Timedelta(cfg.weather.forecasts.run_every)
     first = split_run_init(cfg)
+    last = handover_run(cfg, feeds_start(engine))
+    if last is not None:
+        first = max(first, last + every)
     if newest < first:
         return []
-    every = pd.Timedelta(cfg.weather.forecasts.run_every)
     done = stored_runs(engine, cfg, first)
     return [r for r in pd.date_range(first, newest, freq=every) if r not in done]
 
@@ -409,6 +440,30 @@ def store_live_runs(
 
 
 # --- Refetches into the fetch log --------------------------------------------------------------
+
+
+def due_refetches(engine: Engine, cfg: AppConfig, now: pd.Timestamp) -> list[pd.Timestamp]:
+    """Runs stored under the live rule at least ``refetch_after_hours`` before ``now`` (by
+    ``available_at``, the time of the check that stored them) and not refetched yet (the
+    ``weather_revised`` alarm's input)."""
+    cut = now - pd.Timedelta(hours=cfg.live.gfs_meta.refetch_after_hours)
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                """
+                SELECT DISTINCT f.run_init
+                FROM weather_forecasts f
+                WHERE f.availability_rule = :rule AND f.available_at <= :cut
+                  AND NOT EXISTS (
+                      SELECT 1 FROM weather_forecast_fetches x
+                      WHERE x.model = f.model AND x.run_init = f.run_init
+                        AND x.purpose = 'refetch')
+                ORDER BY f.run_init
+                """
+            ),
+            {"rule": RULE_LIVE, "cut": cut.to_pydatetime()},
+        ).all()
+    return [pd.Timestamp(r.run_init).tz_convert("UTC") for r in rows]
 
 
 def refetch_gfs(
@@ -526,10 +581,15 @@ def complete_run(frame: pd.DataFrame, after: pd.Timestamp) -> pd.DataFrame:
 
 
 def ingest_era5(
-    engine: Engine, cfg: AppConfig, client: OpenMeteoClient, today: dt.date | None = None
+    engine: Engine,
+    cfg: AppConfig,
+    client: OpenMeteoClient,
+    today: dt.date | None = None,
+    source: str = SOURCE_BACKFILL,
 ) -> WeatherLoad | None:
     """Store, for every site, the complete hours after its last stored ERA5 hour (from the
-    layer's first hour if none), up to what the archive serves on ``today`` (UTC)."""
+    layer's first hour if none), up to what the archive serves on ``today`` (UTC). The live
+    worker records its loads under ``source`` = ``open_meteo_live``."""
     today = today or _now().date()
     start = first_issue_time(cfg) - HOUR
     parts, records = [], []
@@ -549,7 +609,7 @@ def ingest_era5(
         ensure_regions(conn, cfg)
         ensure_weather_sites(conn, cfg)
         run_id = start_ingestion_run(
-            conn, SOURCE_BACKFILL, "weather_observations", _period(frame["valid_time"].min())
+            conn, source, "weather_observations", _period(frame["valid_time"].min())
         )
     with engine.begin() as conn:
         inserted, _ = insert_new(
@@ -570,7 +630,7 @@ def ingest_era5(
             rows_loaded=inserted,
         )
     log.info("era5.stored", rows=len(frame), inserted=inserted)
-    return WeatherLoad(SOURCE_BACKFILL, "weather_observations", run_id, len(frame), inserted)
+    return WeatherLoad(source, "weather_observations", run_id, len(frame), inserted)
 
 
 def refetch_era5(

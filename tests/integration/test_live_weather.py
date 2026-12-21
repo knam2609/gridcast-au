@@ -19,6 +19,7 @@ from gridcast.live.weather import (
     SOURCE_LIVE,
     backfill_gfs,
     due_live_runs,
+    due_refetches,
     ingest_era5,
     record_listings,
     refetch_era5,
@@ -108,44 +109,83 @@ def test_backfill_stores_day_old_runs_at_8_hours(
     assert backfill_gfs(db, cfg, client, now=now) == []  # nothing left
 
 
-def test_live_rule_waits_for_both_domains(
+def _rules(db: Engine) -> dict[pd.Timestamp, tuple[str, pd.Timestamp]]:
+    rows = _rows(
+        db,
+        "SELECT DISTINCT run_init, availability_rule, available_at FROM weather_forecasts",
+    )
+    return {
+        pd.Timestamp(r.run_init): (r.availability_rule, pd.Timestamp(r.available_at)) for r in rows
+    }
+
+
+def test_live_rule_waits_for_both_domains_after_the_handover(
     db: Engine, setup: tuple[AppConfig, Fake, OpenMeteoClient]
 ) -> None:
     cfg, fake, client = setup
-    backfill_gfs(db, cfg, client, now=pd.Timestamp("2026-10-05 13:00", tz=UTC))  # to 4 Oct 12Z
-    t1 = pd.Timestamp("2026-10-05 12:40", tz=UTC)
+    d = "2026-10-04"
+    t0 = pd.Timestamp(f"{d} 12:40", tz=UTC)  # the poller's first metadata read
+    backfill_gfs(db, cfg, client, now=t0 - MIN)  # no listing yet: runs a day old, to 3 Oct 12Z
+    assert max(_rules(db)) == pd.Timestamp("2026-10-03 12:00", tz=UTC)
     fake.meta = {
-        "ncep_gfs013": pd.Timestamp("2026-10-05 06:00", tz=UTC),
-        "ncep_gfs025": pd.Timestamp("2026-10-05 00:00", tz=UTC),
+        "ncep_gfs013": pd.Timestamp(f"{d} 06:00", tz=UTC),
+        "ncep_gfs025": pd.Timestamp(f"{d} 00:00", tz=UTC),
     }
-    record_listings(db, cfg, client, now=t1)
-    assert due_live_runs(db, cfg, t1 + 29 * MIN) == []  # listed less than 30 minutes ago
-    t2 = t1 + 30 * MIN
-    due = due_live_runs(db, cfg, t2)
-    # 4 Oct 18Z was never listed (missed): due too, since a later run is listed
-    assert due == [
-        pd.Timestamp("2026-10-04 18:00", tz=UTC),
-        pd.Timestamp("2026-10-05 00:00", tz=UTC),
-    ]
-    load = store_live_runs(db, cfg, client, t2, due)
-    assert load is not None and load.inserted == 120
-    rows = _rows(
-        db,
-        "SELECT DISTINCT availability_rule, available_at FROM weather_forecasts "
-        "WHERE run_init >= '2026-10-04 18:00+00'",
-    )
-    assert [(r.availability_rule, pd.Timestamp(r.available_at)) for r in rows] == [(RULE_LIVE, t2)]
-    assert _rows(db, "SELECT DISTINCT source FROM ingestion_runs WHERE source = :s", s=SOURCE_LIVE)
-    # the newer run of one domain waits for the other's listing
-    fake.meta["ncep_gfs025"] = pd.Timestamp("2026-10-05 06:00", tz=UTC)
-    t3 = pd.Timestamp("2026-10-05 13:30", tz=UTC)
+    record_listings(db, cfg, client, now=t0)
+    # The handover: runs usable under 8 h by t0 (to 4 Oct 00Z) stay the backfill's, so the
+    # 00Z run both domains list is not the live rule's, and the 06Z waits for gfs025.
+    assert due_live_runs(db, cfg, t0 + 30 * MIN) == []
+    fake.meta["ncep_gfs025"] = pd.Timestamp(f"{d} 06:00", tz=UTC)
+    t3 = pd.Timestamp(f"{d} 13:30", tz=UTC)
     record_listings(db, cfg, client, now=t3)
-    assert due_live_runs(db, cfg, t3 + 10 * MIN) == []
-    assert due_live_runs(db, cfg, t3 + 30 * MIN) == [pd.Timestamp("2026-10-05 06:00", tz=UTC)]
+    assert due_live_runs(db, cfg, t3 + 29 * MIN) == []  # listed less than 30 minutes ago
+    t4 = t3 + 30 * MIN
+    due = due_live_runs(db, cfg, t4)
+    assert due == [pd.Timestamp(f"{d} 06:00", tz=UTC)]
+    load = store_live_runs(db, cfg, client, t4, due)
+    assert load is not None and load.inserted == 60
+    assert _rows(db, "SELECT DISTINCT source FROM ingestion_runs WHERE source = :s", s=SOURCE_LIVE)
+
+    # A day later the backfill stores the handover's runs at 8 h, and none after them.
+    t5 = pd.Timestamp("2026-10-05 01:00", tz=UTC)
+    loads = backfill_gfs(db, cfg, client, now=t5)
+    assert [r for x in loads for r in x.runs] == [
+        pd.Timestamp("2026-10-03 18:00", tz=UTC),
+        pd.Timestamp(f"{d} 00:00", tz=UTC),
+    ]
+    assert backfill_gfs(db, cfg, client, now=t5 + 24 * H) == []
+
+    # Runs whose own listing was missed (the worker was down) are due once a later run is
+    # listed, and stored late.
+    fake.meta = {k: pd.Timestamp(f"{d} 18:00", tz=UTC) for k in fake.meta}
+    record_listings(db, cfg, client, now=t5)
+    due = due_live_runs(db, cfg, t5 + 30 * MIN)
+    assert due == [pd.Timestamp(f"{d} 12:00", tz=UTC), pd.Timestamp(f"{d} 18:00", tz=UTC)]
+    store_live_runs(db, cfg, client, t5 + 30 * MIN, due)
+    rules = _rules(db)
+    assert {r: rules[r][0] for r in rules if r >= pd.Timestamp("2026-10-03 12:00", tz=UTC)} == {
+        pd.Timestamp("2026-10-03 12:00", tz=UTC): RULE_BACKFILL,
+        pd.Timestamp("2026-10-03 18:00", tz=UTC): RULE_BACKFILL,
+        pd.Timestamp(f"{d} 00:00", tz=UTC): RULE_BACKFILL,
+        pd.Timestamp(f"{d} 06:00", tz=UTC): RULE_LIVE,
+        pd.Timestamp(f"{d} 12:00", tz=UTC): RULE_LIVE,
+        pd.Timestamp(f"{d} 18:00", tz=UTC): RULE_LIVE,
+    }
+    assert rules[pd.Timestamp(f"{d} 06:00", tz=UTC)][1] == t4
+    assert rules[pd.Timestamp(f"{d} 18:00", tz=UTC)][1] == t5 + 30 * MIN
     listings = _rows(db, "SELECT count(*) AS n FROM gfs_run_listings")
-    assert listings[0].n == 3
+    assert listings[0].n == 5
     with pytest.raises(ValueError, match="cannot be stored before"):
-        store_live_runs(db, cfg, client, t3, [pd.Timestamp("2026-10-05 12:00", tz=UTC)])
+        store_live_runs(db, cfg, client, t5, [pd.Timestamp("2026-10-05 00:00", tz=UTC)])
+
+    # Each live run is fetched again 6 h after it was stored, once.
+    assert due_refetches(db, cfg, t4 + 6 * H - MIN) == []
+    assert due_refetches(db, cfg, t4 + 6 * H) == [pd.Timestamp(f"{d} 06:00", tz=UTC)]
+    check = refetch_gfs(db, cfg, client, [pd.Timestamp(f"{d} 06:00", tz=UTC)], "refetch",
+                        SOURCE_LIVE)  # fmt: skip
+    assert (check.inserted, check.differing) == (60, 0)
+    assert due_refetches(db, cfg, t5 + 6 * H) == []
+    assert len(due_refetches(db, cfg, t5 + 30 * MIN + 6 * H)) == 2
 
 
 def test_refetch_logs_every_value_and_counts_revisions(

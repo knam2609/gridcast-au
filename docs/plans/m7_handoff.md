@@ -2,6 +2,12 @@
 
 Read this, then [`m7_plan.md`](m7_plan.md). For the M6 history, see [`m6_handoff.md`](m6_handoff.md) and [`m6_plan.md`](m6_plan.md).
 
+> **Update, 2026-12-21 (step 4a: the feeds worker; local, not pushed):**
+> - **Built:** `gridcast live-worker` (feeds only), `gridcast live-status`, migration 0011 (`live_ticks`), the GFS handover and the 6-hour refetch, `scripts/live/` and `make live-worktree`, `live-install`, `live-uninstall`, `live-status`, `live-logs` (plan §4, step 4a).
+> - **A trial tick** against the emptied test database with the real sources: every step ok, 745 s from empty.
+> - **For the user:** `make live-install` starts the feeds agent from the worktree (`make live-worktree` creates it at a commit). Its first metadata read fixes the GFS handover for good (`gfs_run_listings` is insert-only), so the worker is not run against the main database before that.
+> - **Next:** step 4b onwards: the cycle (migration 0012, the filtered loader, the forecast, CQR, the price baselines, publishing to `post`), then v2 live, the backfill command, retrains, the API and the dashboard.
+
 > **Update, 2026-12-21 (step 4's question round; local, not pushed):**
 > - **The user chose every recommendation** (plan §1, "Decided in step 4"):
 >   - **feeds first:** in step 4 the launchd worker starts with the feeds only (dispatch, GFS by the live rule, ERA5) and publishes nothing; GFS runs usable under 8 h before its first metadata read stay the backfill's. At go-live, `gridcast live-backfill` runs once from the go-live commit, then the cycles start and open L;

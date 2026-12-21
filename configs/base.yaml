@@ -431,6 +431,14 @@ live:
     check_every_minutes: 5
     wait_minutes: 30
     min_delay_hours: 6
+    refetch_after_hours: 6                   # step 1: the weather_revised refetch
+  worker:
+    # Step 4: one tick every 5 minutes, 20 s after the boundary (a dispatch file is listed
+    # before its interval ends, step 1). Feeds only until go-live (§1, "Decided in step 4").
+    tick_minutes: 5
+    tick_offset_seconds: 20
+    archive_every_minutes: 60
+    era5_every_minutes: 60
 
 weather:
   # Hourly weather for population-weighted regional features (M2). Values come from

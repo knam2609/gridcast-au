@@ -22,8 +22,14 @@ IMAGE_FILES := Dockerfile .dockerignore pyproject.toml uv.lock README.md configs
 DASHBOARD_PORT ?= $(or $(shell sed -n 's/^GRIDCAST_DASHBOARD_PORT=//p' .env 2>/dev/null),8501)
 DASHBOARD_URL ?= http://127.0.0.1:$(DASHBOARD_PORT)
 DASHBOARD_IMAGE_FILES := dashboard/Dockerfile dashboard/Dockerfile.dockerignore dashboard/requirements.txt dashboard/streamlit_app.py src/gridcast/__init__.py src/gridcast/dashboard
+# M7 step 4, the live worker: a launchd agent running the worker from a git worktree pinned at
+# a commit (docs/plans/m7_plan.md §1, "Decided in step 3" and "in step 4").
+LIVE_WORKTREE ?= $(abspath $(CURDIR)/../gridcast-au-live)
+LIVE_COMMIT ?= HEAD
+LIVE_LABEL ?= local.gridcast.live-worker
+LIVE_LOGS ?= $(HOME)/Library/Logs/gridcast
 
-.PHONY: help setup lint format typecheck test test-integration test-host db-up db-down migrate ingest ingest-daily ingest-aemo ingest-aemo-poe ingest-generation weather calendar dq backtest backtest-ml evaluate-holdout weather-ablation report report-m2 report-aemo report-holdout intervals-conformal backtest-qr intervals-cqr intervals-halfhour intervals-freeze-check backtest-qr-holdout evaluate-holdout-intervals report-m3 report-m3-aemo report-m3-holdout anomaly-reference-events anomalies-smoke explain-smoke evidence-smoke anomalies-freeze-check anomalies-dev report-m4 anomalies-diagnose-v1 anomalies-reproduce evaluate-holdout-anomalies report-m4-holdout explain-dev explain-holdout report-m4-explain report-m4-explain-holdout publish publish-check api api-schema api-up api-down api-smoke api-verify report-m5 dashboard-requirements dashboard-up dashboard-down dashboard-smoke dashboard-windows dashboard-snapshot dashboard-verify report-m6 dashboard-screenshots dashboard-check-public catalogue feature-audit pipeline
+.PHONY: help setup lint format typecheck test test-integration test-host db-up db-down migrate ingest ingest-daily ingest-aemo ingest-aemo-poe ingest-generation weather calendar dq backtest backtest-ml evaluate-holdout weather-ablation report report-m2 report-aemo report-holdout intervals-conformal backtest-qr intervals-cqr intervals-halfhour intervals-freeze-check backtest-qr-holdout evaluate-holdout-intervals report-m3 report-m3-aemo report-m3-holdout anomaly-reference-events anomalies-smoke explain-smoke evidence-smoke anomalies-freeze-check anomalies-dev report-m4 anomalies-diagnose-v1 anomalies-reproduce evaluate-holdout-anomalies report-m4-holdout explain-dev explain-holdout report-m4-explain report-m4-explain-holdout publish publish-check api api-schema api-up api-down api-smoke api-verify report-m5 dashboard-requirements dashboard-up dashboard-down dashboard-smoke dashboard-windows dashboard-snapshot dashboard-verify report-m6 dashboard-screenshots dashboard-check-public catalogue feature-audit pipeline live-worktree live-install live-uninstall live-status live-logs
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -84,6 +90,22 @@ ingest-official: ## M7: load post-holdout MMSDM months into the official tables 
 
 dq-received: ## M7: data-quality checks of the as-received layer
 	$(UV) run gridcast dq-received
+
+live-worktree: ## M7: create or move the worker's worktree to LIVE_COMMIT (default HEAD; refused if uncommitted changes) and sync it from uv.lock; restarts the agent if loaded
+	scripts/live/worktree.sh "$(LIVE_WORKTREE)" "$(LIVE_COMMIT)" "$(LIVE_LABEL)"
+
+live-install: ## M7: install and start the worker's launchd agent (the user runs this: it adds a login item); feeds only until go-live
+	scripts/live/install.sh "$(LIVE_WORKTREE)" "$(LIVE_LABEL)" "$(LIVE_LOGS)"
+
+live-uninstall: ## M7: stop the worker and remove its launchd agent (the worktree is kept)
+	scripts/live/uninstall.sh "$(LIVE_LABEL)"
+
+live-status: ## M7: the agent's state, the worker's last ticks and each feed's age
+	@launchctl print "gui/$$(id -u)/$(LIVE_LABEL)" 2>/dev/null | grep -E '^[[:space:]]*(state|pid|runs|last exit code) =' || echo "agent $(LIVE_LABEL) is not loaded"
+	$(UV) run gridcast live-status
+
+live-logs: ## M7: follow the worker's log
+	tail -n 50 -f "$(LIVE_LOGS)/live-worker.log"
 
 weather: ## Download, validate and load Open-Meteo weather (GFS forecasts + ERA5; START/END overridable)
 	$(UV) run gridcast ingest-weather --start $(START) --end $(END)

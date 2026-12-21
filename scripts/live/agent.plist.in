@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- M7 step 4: the live worker (scripts/live/install.sh fills in the placeholders). -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>@LABEL@</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>@WORKTREE@/scripts/live/worker.sh</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>@WORKTREE@</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <!-- a worker that exits (the database is down, another holds the lock) restarts a minute later -->
+    <key>ThrottleInterval</key>
+    <integer>60</integer>
+    <!-- SIGTERM ends the wait between ticks; a tick in progress gets this long to finish -->
+    <key>ExitTimeOut</key>
+    <integer>120</integer>
+    <key>ProcessType</key>
+    <string>Standard</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin</string>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>@LOGS@/live-worker.log</string>
+    <key>StandardErrorPath</key>
+    <string>@LOGS@/live-worker.log</string>
+</dict>
+</plist>
