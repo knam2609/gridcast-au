@@ -655,6 +655,43 @@ def live_worker(
         lock.release()
 
 
+@app.command("live-cycle-check")
+def live_cycle_check(
+    region: Annotated[str, typer.Option(help="Region")] = "VIC1",
+    issue_times: Annotated[int, typer.Option(help="The holdout's last issue times")] = 48,
+) -> None:
+    """M7 step 4b: the cycle code reproduces the holdout's last day (read only).
+
+    C, the sorted QR quantiles, the served mask, the known actuals, the price baselines and
+    the CQR bounds, each bit for bit against its stored run; the result is written as JSON
+    under the data root (``live/cycle_check.json``) with the commit it ran at.
+    """
+    from gridcast.database.engine import get_engine
+    from gridcast.live.cycle_check import run_cycle_check
+
+    cfg = load_config()
+    sha = _live_preflight(cfg)
+    result = run_cycle_check(get_engine(), cfg, region, issue_times)
+    record = {"commit": sha, "region": region, **result.as_dict()}
+    out = cfg.data_root() / "live" / "cycle_check.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(record, indent=2, default=str) + "\n")
+    for name, c in result.comparisons.items():
+        verdict = "PASS" if c.passed else "FAIL"
+        typer.echo(f"  {name}: {verdict} ({c.compared:,} values, {c.differ:,} differ)")
+        for note in c.notes:
+            typer.echo(f"    - {note}")
+    typer.echo(
+        f"{'PASS' if result.passed else 'FAIL'}: {len(result.issue_times)} issue times "
+        f"{result.issue_times[0]} to {result.issue_times[-1]}, retrains "
+        f"{', '.join(sorted(set(result.retrains)))}; seconds "
+        + ", ".join(f"{k} {v:.0f}" for k, v in result.seconds.items())
+        + f"; written to {out.relative_to(cfg.data_root())}"
+    )
+    if not result.passed:
+        raise typer.Exit(code=1)
+
+
 @app.command("live-status")
 def live_status(
     ticks: Annotated[int, typer.Option(help="How many recent ticks to show")] = 12,
