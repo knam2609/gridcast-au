@@ -25,7 +25,7 @@ TABLES = (
     "dq_results, forecasts, forecast_metrics, model_runs, calendar_days, aemo_demand_forecasts, "
     "weather_forecasts, weather_observations, weather_sites, "
     "weather_forecast_fetches, weather_observation_fetches, gfs_run_listings, live_ticks, "
-    "live_cycles, post_quantiles, "
+    "live_cycles, post_quantiles, post_anomaly_intervals, anomalies, "
     "market_official, generation_official, "
     "market_intervals, ingestion_runs, regions"
 )

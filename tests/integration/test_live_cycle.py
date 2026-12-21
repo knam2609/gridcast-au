@@ -20,7 +20,7 @@ from gridcast.live.cycle import (
     last_published,
     publish,
 )
-from tests.live_cycle_fixtures import FakeDriver, H, forecasts
+from tests.live_cycle_fixtures import V2_RUN, FakeDriver, H, forecasts, v2_rows
 
 pytestmark = pytest.mark.integration
 
@@ -46,7 +46,7 @@ def _store(tmp_path: Path) -> StateStore:
     return store
 
 
-def _publish(db: Engine, runs: dict[str, int], store: StateStore, drivers, fc):  # type: ignore[no-untyped-def]
+def _publish(db: Engine, runs: dict[str, int], store: StateStore, drivers, fc, v2=None):  # type: ignore[no-untyped-def]
     return publish(
         db,
         "VIC1",
@@ -58,6 +58,8 @@ def _publish(db: Engine, runs: dict[str, int], store: StateStore, drivers, fc): 
         sha="abc1234",
         market_last=fc.times[-1],
         inputs=[{"gfs": "test"}] * len(fc.times),
+        v2=v2 if v2 is not None else v2_rows(fc.times),
+        v2_run=V2_RUN,
         save_every=2,
     )
 
@@ -66,12 +68,15 @@ def test_issue_times_are_published_in_order_and_read_back(
     db: Engine, runs: dict[str, int], tmp_path: Path
 ) -> None:
     assert find_post_runs(db, "VIC1") == runs
+    assert set(runs) >= {"demand_point", "anomalies"}
     with pytest.raises(CycleRefused, match="exist already"):
         create_post_runs(db, load_config(), "VIC1", "abc1234", {})
     store = _store(tmp_path)
     drivers = {lv: FakeDriver(lv, pd.Timestamp("2026-09-30 13:30", tz="UTC")) for lv in LEVELS}
     fc = forecasts("2026-09-30 14:00", 3, missing=(1, 3))
-    records = _publish(db, runs, store, drivers, fc)
+    with pytest.raises(CycleRefused, match="no v2 rows"):
+        _publish(db, runs, store, drivers, fc, v2={})
+    records = _publish(db, runs, store, drivers, fc, v2=v2_rows(fc.times, event_at=1))
     assert [r.issue_time for r in records] == list(fc.times)
     with db.connect() as conn:
         counts = dict(
@@ -96,6 +101,37 @@ def test_issue_times_are_published_in_order_and_read_back(
         ).all()
     assert [(pd.Timestamp(i), h) for i, h in unserved] == [(fc.times[1], 4)]  # no C there
     assert counts["cycles"] == 3
+    with db.connect() as conn:
+        v2 = conn.execute(
+            text(
+                """
+                SELECT count(*), count(*) FILTER (WHERE p = 'NaN'),
+                       count(*) FILTER (WHERE tier > 0), min(issue_time), max(interval_end)
+                FROM post_anomaly_intervals WHERE run_id = :r
+                """
+            ),
+            {"r": runs["anomalies"]},
+        ).one()
+        event = conn.execute(
+            text(
+                "SELECT split, first_interval_end, detectors, min_p, evidence, summary "
+                "FROM anomalies WHERE run_id = :r"
+            ),
+            {"r": runs["anomalies"]},
+        ).all()
+        recorded = (
+            conn.execute(text("SELECT anomalies FROM live_cycles ORDER BY issue_time"))
+            .scalars()
+            .all()
+        )
+    # 3 issue times × 6 intervals × 8 detectors; the lines' p is NaN, and one more per cycle
+    assert v2[0] == 3 * 6 * 8 and v2[1] == 3 * (6 * 2 + 1) and v2[2] == 1
+    assert pd.Timestamp(v2[3]) == fc.times[0] and pd.Timestamp(v2[4]) == fc.times[-1]
+    assert len(event) == 1 and event[0][0] == "post" and event[0][2] == ["demand_level"]
+    assert pd.Timestamp(event[0][1]) == fc.times[1] - pd.Timedelta(minutes=15)
+    assert event[0][3] == 0.005 and event[0][4] == {} and "lowest p 0.005" in event[0][5]
+    assert [r["intervals"] for r in recorded] == [6, 6, 6]
+    assert [len(r["events"]) for r in recorded] == [0, 1, 0] and recorded[0]["run"] == V2_RUN
     with db.connect() as conn:
         span = conn.execute(
             text(
@@ -148,7 +184,8 @@ def test_a_failed_cycle_stores_nothing_and_leaves_the_states(
             text("SELECT count(*) FROM forecasts WHERE issue_time > '2026-09-30 14:00+00'")
         ).scalar_one()
         cycles = conn.execute(text("SELECT count(*) FROM live_cycles")).scalar_one()
-    assert (n, cycles) == (0, 1)
+        v2 = conn.execute(text("SELECT count(*) FROM post_anomaly_intervals")).scalar_one()
+    assert (n, cycles, v2) == (0, 1, 6 * 8)
     assert {lv: store.path(lv).read_bytes() for lv in LEVELS} == before
 
 

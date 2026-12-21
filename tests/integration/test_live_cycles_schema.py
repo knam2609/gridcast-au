@@ -1,4 +1,5 @@
-"""Migration 0012 (M7 step 4c): the post split, post_quantiles, live_cycles and their guards."""
+"""Migration 0012 (M7 step 4c): the post split, post_quantiles, post_anomaly_intervals,
+live_cycles and their guards."""
 
 from __future__ import annotations
 
@@ -131,8 +132,9 @@ def test_live_cycles_are_insert_only_and_read_at_or_after_their_issue_time(
     insert = text(
         """
         INSERT INTO live_cycles (region_id, issue_time, kind, retrain, market_last, inputs, rows,
-                                 cqr, checks, git_sha, started_at, finished_at)
-        VALUES ('VIC1', :i, 'live', '2026-11-01', :m, '{}', '{}', '{}', '{}', 'abc', now(), now())
+                                 cqr, anomalies, checks, git_sha, started_at, finished_at)
+        VALUES ('VIC1', :i, 'live', '2026-11-01', :m, '{}', '{}', '{}', '{}', '{}', 'abc', now(),
+                now())
         """
     )
     with db.begin() as conn:
@@ -143,3 +145,40 @@ def test_live_cycles_are_insert_only_and_read_at_or_after_their_issue_time(
         c.execute(insert, {"i": ISSUE, "m": ISSUE})
     _refused(db, "UPDATE live_cycles SET kind = 'backfill'")
     _refused(db, "DELETE FROM live_cycles")
+
+
+def _v2(db: Engine, run: int, end: str, detector: str, score: float, p: float, n: int) -> None:
+    with db.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO post_anomaly_intervals (run_id, region_id, issue_time, interval_end,
+                                                    detector, score, p, n_window, tier)
+                VALUES (:r, 'VIC1', '2026-10-01 00:30+00', :e, :d, :s, :p, :n, 0)
+                """
+            ),
+            {"r": run, "e": end, "d": detector, "s": score, "p": p, "n": n},
+        )
+
+
+def test_post_anomaly_intervals_hold_one_cycle_each_and_are_insert_only(post_db: Engine) -> None:
+    db = post_db
+    run = _run(db, "post", "anomalies_v2")
+    nan = float("nan")
+    _v2(db, run, "2026-10-01 00:05+00", "demand_level", 0.4, 0.25, 8064)
+    _v2(db, run, "2026-10-01 00:05+00", "price_line_300", nan, nan, -1)
+    _v2(db, run, "2026-10-01 00:30+00", "demand_level", nan, nan, -1)  # no score, no p
+    bad = [
+        ("2026-10-01 00:00+00", "demand_level", 0.4, 0.25, 10, "cycle_chk"),  # earlier cycle
+        ("2026-10-01 00:35+00", "demand_level", 0.4, 0.25, 10, "cycle_chk"),  # later cycle
+        ("2026-10-01 00:12+00", "demand_level", 0.4, 0.25, 10, "grid_chk"),
+        ("2026-10-01 00:10+00", "price_line_5000", 1.0, nan, -1, "lines_chk"),
+        ("2026-10-01 00:10+00", "demand_level", 0.4, 0.0, 10, "p_chk"),
+        ("2026-10-01 00:10+00", "demand_level", 0.4, 0.25, -1, "window_chk"),
+        ("2026-10-01 00:10+00", "isolation_forest", 0.4, 0.25, 10, "detector_check"),
+    ]
+    for end, detector, score, p, n, check in bad:
+        with pytest.raises(DBAPIError, match=check):
+            _v2(db, run, end, detector, score, p, n)
+    _refused(db, "UPDATE post_anomaly_intervals SET tier = 1")
+    _refused(db, "DELETE FROM post_anomaly_intervals")

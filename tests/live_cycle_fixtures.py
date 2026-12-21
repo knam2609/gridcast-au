@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from gridcast.live.anomalies import V2Event, V2Rows
 from gridcast.live.cqr import StepInput
 from gridcast.live.forecast import CycleForecasts
 
@@ -54,3 +55,64 @@ class FakeDriver:
 
     def save(self, path: Path) -> None:
         path.write_bytes(f"level {self.level} at {self._time}".encode())
+
+
+V2_NAMES = (
+    "demand_level",
+    "demand_residual_short",
+    "demand_residual_dayahead",
+    "price_level",
+    "price_volatility",
+    "robust_distance",
+    "price_line_300",
+    "price_line_5000",
+)
+
+
+def v2_rows(times: pd.DatetimeIndex, event_at: int | None = None) -> dict[pd.Timestamp, V2Rows]:
+    """Each issue time's v2 rows: its six intervals × eight detectors (the lines without score
+    or p; demand_level without a p-value at the first interval), and at ``event_at`` one
+    closed event, alerted by demand_level."""
+    out = {}
+    d = len(V2_NAMES)
+    for k, t in enumerate(times):
+        ends = pd.date_range(t - pd.Timedelta(minutes=25), t, freq="5min")
+        n = len(ends)
+        score = np.tile(np.linspace(0.1, 2.0, d), n) + k
+        p = np.tile(np.linspace(0.002, 0.9, d), n)
+        n_window = np.full(n * d, 8064, np.int32)
+        tier = np.zeros(n * d, np.int16)
+        lines = np.tile(np.arange(d) >= d - 2, n)
+        score[lines], p[lines], n_window[lines] = np.nan, np.nan, -1
+        p[0], n_window[0] = np.nan, -1  # demand_level, first interval: no p-value
+        events = []
+        if event_at == k:
+            tier[2 * d] = 1  # demand_level alerts at the third interval
+            p[2 * d] = 0.005
+            first = ends[2]
+            events.append(
+                V2Event(
+                    first=first,
+                    last=first,
+                    peak=first,
+                    tier="notable",
+                    detectors=("demand_level",),
+                    min_p=0.005,
+                    categories=("unusual demand",),
+                    summary="Notable event, test (Melbourne time): unusual demand; lowest p 0.005.",
+                )
+            )
+        out[t] = V2Rows(
+            interval_end=np.repeat(ends.as_unit("us").asi8, d),
+            detector=np.tile(np.arange(d, dtype=np.int16), n),
+            score=score,
+            p=p,
+            n_window=n_window,
+            tier=tier,
+            names=V2_NAMES,
+            events=events,
+        )
+    return out
+
+
+V2_RUN = {"until": "test", "issue_times": 0, "seconds": 0.0, "open_events": 0}

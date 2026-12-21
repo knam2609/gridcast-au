@@ -6,8 +6,14 @@
 --     config ->> 'evaluation_set' is 'post', made once by `gridcast live-backfill`;
 --   * `post_quantiles` holds the six sorted QR quantiles each cycle computed and whether the
 --     pair was served (v2's band reads the outer two; the CQR stream read each level's pair);
+--   * `post_anomaly_intervals` holds, per 5-minute interval of P, what the frozen v2 detectors
+--     gave it at the cycle that first scored it (the cycle's issue time is its interval end,
+--     rounded up to the half hour): each detector's score, p-value, window size and tier;
+--   * `anomalies` holds the post run's v2 events, each published by the first cycle at which
+--     it can no longer grow (closed: an alert-free 30 minutes after its last alert scored);
 --   * `live_cycles` records every published issue time: the retrain that served it, what it
---     read, the rows it wrote, the CQR selections it made and whether the states were saved;
+--     read, the rows it wrote, the CQR selections it made, whether the states were saved, and
+--     the v2 intervals and events it published;
 --   * `publications` and `anomalies` accept the split 'post'.
 -- A published post row is never changed: UPDATE and DELETE are refused on all of them.
 
@@ -46,7 +52,47 @@ CREATE TABLE post_quantiles (
     )
 );
 
--- 3. One row per published issue time.
+-- 3. The v2 detectors' output of every interval of P, as the cycle that scored it computed it.
+--    Long form, one row per detector: the six calibrated detectors of recipe v2 and the two
+--    price lines (whose score and p are always NaN, window -1). NaN, not NULL, marks a missing
+--    score or p-value (binary COPY carries fixed-width fields only), and -1 a missing window.
+CREATE TABLE post_anomaly_intervals (
+    run_id       bigint NOT NULL REFERENCES model_runs (run_id) ON DELETE CASCADE,
+    region_id    text NOT NULL REFERENCES regions (region_id),
+    issue_time   timestamptz NOT NULL,
+    interval_end timestamptz NOT NULL,
+    detector     text NOT NULL CHECK (detector IN (
+                     'demand_level', 'demand_residual_short', 'demand_residual_dayahead',
+                     'price_level', 'price_volatility', 'robust_distance',
+                     'price_line_300', 'price_line_5000')),
+    score        double precision NOT NULL,
+    p            double precision NOT NULL,
+    n_window     integer NOT NULL,
+    tier         smallint NOT NULL CHECK (tier IN (0, 1, 2)),
+    PRIMARY KEY (run_id, interval_end, detector),
+    CONSTRAINT post_anomaly_intervals_cycle_chk CHECK (
+        interval_end > issue_time - INTERVAL '30 minutes' AND interval_end <= issue_time
+    ),
+    CONSTRAINT post_anomaly_intervals_grid_chk CHECK (
+        date_bin(INTERVAL '5 minutes', interval_end, TIMESTAMPTZ '2000-01-01 00:00+00')
+            = interval_end
+    ),
+    -- Postgres orders NaN above every number and equal to itself.
+    CONSTRAINT post_anomaly_intervals_p_chk CHECK (
+        p = 'NaN'::float8 OR (p > 0 AND p <= 1)
+    ),
+    CONSTRAINT post_anomaly_intervals_window_chk CHECK (
+        (p = 'NaN'::float8) = (n_window = -1) AND n_window >= -1
+    ),
+    CONSTRAINT post_anomaly_intervals_lines_chk CHECK (
+        detector NOT IN ('price_line_300', 'price_line_5000')
+        OR (score = 'NaN'::float8 AND p = 'NaN'::float8)
+    )
+);
+CREATE INDEX post_anomaly_intervals_lookup_idx
+    ON post_anomaly_intervals (region_id, detector, interval_end);
+
+-- 4. One row per published issue time.
 CREATE TABLE live_cycles (
     cycle_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     region_id   text NOT NULL REFERENCES regions (region_id),
@@ -57,6 +103,7 @@ CREATE TABLE live_cycles (
     inputs      jsonb NOT NULL,            -- the weather it read (newest runs, rules)
     rows        jsonb NOT NULL,            -- product -> {run_id, rows}
     cqr         jsonb NOT NULL,            -- {selections, state_saved}
+    anomalies   jsonb NOT NULL,            -- {intervals, events, run}: v2's rows of the cycle
     checks      jsonb NOT NULL,            -- the read-back, timings
     git_sha     text NOT NULL,
     started_at  timestamptz NOT NULL,
@@ -70,8 +117,10 @@ CREATE TRIGGER live_cycles_layer_trg BEFORE UPDATE OR DELETE ON live_cycles
     FOR EACH ROW EXECUTE FUNCTION refuse_layer_change();
 CREATE TRIGGER post_quantiles_layer_trg BEFORE UPDATE OR DELETE ON post_quantiles
     FOR EACH ROW EXECUTE FUNCTION refuse_layer_change();
+CREATE TRIGGER post_anomaly_intervals_layer_trg BEFORE UPDATE OR DELETE ON post_anomaly_intervals
+    FOR EACH ROW EXECUTE FUNCTION refuse_layer_change();
 
--- 4. Rows of the post runs in the serving tables are never changed either.
+-- 5. Rows of the post runs in the serving tables are never changed either.
 CREATE FUNCTION refuse_post_change() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN

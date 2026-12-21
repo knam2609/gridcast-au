@@ -99,6 +99,14 @@ def test_booleans_travel_as_one_byte() -> None:
     assert back["ok"].dtype == np.bool_ and back["ok"].tolist() == [True, False, True]
 
 
+def test_integers_are_four_bytes_and_range_checked() -> None:
+    layout = RowLayout((("n", "integer"),))
+    back = decode(layout, encode(layout, {"n": np.array([-1, 105_000, 2**31 - 1])}))
+    assert back["n"].dtype == np.int32 and back["n"].tolist() == [-1, 105_000, 2**31 - 1]
+    with pytest.raises(ValueError, match="outside integer"):
+        encode(layout, {"n": np.array([2**31])})
+
+
 def test_empty_payload_decodes_to_no_rows() -> None:
     layout = RowLayout((("t", "timestamptz"), ("v", "real")))
     back = decode(layout, encode(layout, {"t": np.empty(0, np.int64), "v": np.empty(0)}))

@@ -7,7 +7,9 @@ Each issue time is published once, in order, never skipping one (the CQR drivers
    actuals; the three levels' bounds rearranged across levels, as M5 serves them;
 3. one transaction: C and the price baselines into ``forecasts``, the bounds into
    ``forecast_intervals``, the sorted quantiles into ``post_quantiles`` (each under its post
-   run) and the cycle's ``live_cycles`` row; a stored row is never changed (migration 0012);
+   run), v2's rows of the intervals the cycle scored into ``post_anomaly_intervals`` and the
+   events it closed into ``anomalies`` (:mod:`gridcast.live.anomalies`), and the cycle's
+   ``live_cycles`` row; a stored row is never changed (migration 0012);
 4. every row read back and compared bit for bit (a mismatch raises: nothing later is
    published);
 5. the drivers' states saved (atomically, after the commit): every cycle live, every
@@ -37,6 +39,7 @@ from sqlalchemy import Connection, Engine, text
 from gridcast.config import AppConfig
 from gridcast.intervals.quantile import interval_quantiles
 from gridcast.intervals.scores import rearrange_bounds
+from gridcast.live.anomalies import V2Rows
 from gridcast.live.continuation import jsonable
 from gridcast.live.cqr import CqrDriver, StepInput, WindowOrderStats
 from gridcast.live.forecast import (
@@ -58,6 +61,7 @@ ISSUE_MINUTES = 30
 SQL_TYPE = {
     "timestamptz": "timestamptz",
     "smallint": "smallint",
+    "integer": "integer",
     "real": "real",
     "double": "double precision",
     "boolean": "boolean",
@@ -117,6 +121,25 @@ POST_TABLES: tuple[PostTable, ...] = (
 )
 
 
+ANOMALY_PRODUCT = "anomalies"
+# product, model_name, model_kind, target of every post run
+POST_RUNS: tuple[tuple[str, str, str, str], ...] = (
+    *((t.product, t.model_name, t.model_kind, t.target) for t in POST_TABLES),
+    (ANOMALY_PRODUCT, "anomalies_v2", "anomaly", "market"),
+)
+V2_STAGE = "live_v2_stage"
+V2_LAYOUT = RowLayout(
+    (
+        ("interval_end", "timestamptz"),
+        ("detector", "smallint"),
+        ("score", "double"),
+        ("p", "double"),
+        ("n_window", "integer"),
+        ("tier", "smallint"),
+    )
+)
+
+
 def find_post_runs(engine: Engine, region_id: str) -> dict[str, int]:
     """``product -> run_id`` of the post runs (empty before the backfill made them)."""
     with engine.connect() as conn:
@@ -133,7 +156,7 @@ def find_post_runs(engine: Engine, region_id: str) -> dict[str, int]:
     out = {str(p): int(r) for p, r in rows}
     if len(out) != len(rows):
         raise CycleRefused("more than one post run of a product")
-    if out and set(out) != {t.product for t in POST_TABLES}:
+    if out and set(out) != {spec[0] for spec in POST_RUNS}:
         raise CycleRefused(f"post runs of {sorted(out)}, expected every product")
     return out
 
@@ -147,14 +170,14 @@ def create_post_runs(
     batch = uuid.uuid4()
     out = {}
     with engine.begin() as conn:
-        for t in POST_TABLES:
+        for product, name, kind, target in POST_RUNS:
             config = {
                 "evaluation_set": POST,
-                "product": t.product,
+                "product": product,
                 "start": str(cfg.live.start),
                 **extra,
             }
-            out[t.product] = int(
+            out[product] = int(
                 conn.execute(
                     text(
                         """
@@ -166,9 +189,9 @@ def create_post_runs(
                     ),
                     {
                         "b": batch,
-                        "n": t.model_name,
-                        "k": t.model_kind,
-                        "t": t.target,
+                        "n": name,
+                        "k": kind,
+                        "t": target,
                         "r": region_id,
                         "c": json.dumps(config, default=str),
                         "s": sha,
@@ -252,6 +275,7 @@ class CycleRows:
     issue_time: pd.Timestamp
     by_product: dict[str, dict[str, np.ndarray]]
     selections: list[dict[str, Any]] = field(default_factory=list)
+    v2: V2Rows | None = None  # None: not published here (catch-up re-steps the forecasts)
 
 
 def step_drivers(
@@ -373,7 +397,79 @@ def insert_cycle(
             raise CycleRefused(
                 f"{t.product}: {cur.rowcount} rows inserted, not {len(stage['horizon'])}"
             )
+    if rows.v2 is not None:
+        out[ANOMALY_PRODUCT] = insert_v2(cur, runs[ANOMALY_PRODUCT], region_id, rows)
     return out
+
+
+def insert_v2(
+    cur: psycopg.Cursor[Any], run_id: int, region_id: str, rows: CycleRows
+) -> dict[str, int]:
+    """The cycle's v2 interval rows and closed events."""
+    v2 = rows.v2
+    assert v2 is not None
+    cur.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(sql.Identifier(V2_STAGE)))
+    cur.execute(
+        sql.SQL("CREATE TEMP TABLE {} ({}) ON COMMIT DROP").format(
+            sql.Identifier(V2_STAGE),
+            sql.SQL(", ").join(
+                sql.SQL("{} {} NOT NULL").format(sql.Identifier(n), sql.SQL(SQL_TYPE[k]))
+                for n, k in V2_LAYOUT.columns
+            ),
+        )
+    )
+    copy_in(cur, V2_STAGE, V2_LAYOUT, v2.columns())
+    cur.execute(
+        sql.SQL(
+            """
+            INSERT INTO post_anomaly_intervals (run_id, region_id, issue_time, interval_end,
+                                                detector, score, p, n_window, tier)
+            SELECT %(run)s, %(region)s, %(issue)s, interval_end,
+                   (%(names)s::text[])[detector + 1], score, p, n_window, tier
+            FROM {}
+            """
+        ).format(sql.Identifier(V2_STAGE)),
+        {
+            "run": run_id,
+            "region": region_id,
+            "issue": rows.issue_time.to_pydatetime(),
+            "names": list(v2.names),
+        },
+    )
+    if cur.rowcount != len(v2.detector):
+        raise CycleRefused(f"v2: {cur.rowcount} rows inserted, not {len(v2.detector)}")
+    if v2.events:
+        cur.executemany(
+            """
+            INSERT INTO anomalies (run_id, region_id, split, first_interval_end,
+                                   last_interval_end, peak_interval_end, tier, detectors,
+                                   min_p, categories, summary)
+            VALUES (%(run)s, %(region)s, %(split)s, %(first)s, %(last)s, %(peak)s, %(tier)s,
+                    %(detectors)s, %(min_p)s, %(categories)s, %(summary)s)
+            """,
+            [
+                {
+                    "run": run_id,
+                    "region": region_id,
+                    "split": POST,
+                    "first": e.first.to_pydatetime(),
+                    "last": e.last.to_pydatetime(),
+                    "peak": e.peak.to_pydatetime(),
+                    "tier": e.tier,
+                    "detectors": list(e.detectors),
+                    "min_p": e.min_p,
+                    "categories": list(e.categories),
+                    "summary": e.summary,
+                }
+                for e in v2.events
+            ],
+        )
+    return {
+        "run_id": run_id,
+        "rows": len(v2.detector),
+        "intervals": v2.n_intervals,
+        "events": len(v2.events),
+    }
 
 
 def _bits(values: np.ndarray, kind: str) -> np.ndarray:
@@ -419,7 +515,61 @@ def read_back(
             if not same:
                 raise CycleRefused(f"{t.product} at {issue}: the stored rows differ")
             out[t.product] = {"rows": len(want["horizon"])}
+        if rows.v2 is not None:
+            out[ANOMALY_PRODUCT] = read_back_v2(cur, runs[ANOMALY_PRODUCT], rows)
     return out
+
+
+def read_back_v2(cur: psycopg.Cursor[Any], run_id: int, rows: CycleRows) -> dict[str, int]:
+    """The cycle's stored v2 rows and events against what was inserted, bit for bit."""
+    v2, issue = rows.v2, rows.issue_time
+    assert v2 is not None
+    names = sql.Literal(list(v2.names))
+    query = sql.SQL(
+        "SELECT interval_end, (array_position({names}::text[], detector) - 1)::smallint, "
+        "score, p, n_window, tier FROM post_anomaly_intervals "
+        "WHERE run_id = {run} AND issue_time = {at} "
+        "ORDER BY interval_end, array_position({names}::text[], detector)"
+    ).format(names=names, run=sql.Literal(run_id), at=sql.Literal(issue.to_pydatetime()))
+    stored = copy_out(cur, query, V2_LAYOUT)
+    want = v2.columns()
+    same = all(
+        np.array_equal(_bits(stored[c], k), _bits(want[c], k))
+        if k in ("double", "real")
+        else np.array_equal(stored[c], want[c])
+        for c, k in V2_LAYOUT.columns
+    )
+    if not same:
+        raise CycleRefused(f"v2 at {issue}: the stored interval rows differ")
+    firsts = [e.first.to_pydatetime() for e in v2.events]
+    cur.execute(
+        """
+        SELECT first_interval_end, last_interval_end, peak_interval_end, tier, detectors,
+               min_p, categories, summary, split, evidence
+        FROM anomalies WHERE run_id = %(run)s AND first_interval_end = ANY(%(firsts)s)
+        ORDER BY first_interval_end
+        """,
+        {"run": run_id, "firsts": firsts},
+    )
+    got = cur.fetchall()
+    expect: list[tuple[Any, ...]] = [
+        (
+            e.first.to_pydatetime(),
+            e.last.to_pydatetime(),
+            e.peak.to_pydatetime(),
+            e.tier,
+            list(e.detectors),
+            e.min_p,
+            list(e.categories),
+            e.summary,
+            POST,
+            {},
+        )
+        for e in v2.events
+    ]
+    if [tuple(r) for r in got] != expect:
+        raise CycleRefused(f"v2 at {issue}: the stored events differ")
+    return {"rows": len(v2.detector), "events": len(v2.events)}
 
 
 # --------------------------------------------------------------------------- the loop
@@ -453,16 +603,22 @@ def publish(
     sha: str,
     market_last: pd.Timestamp,
     inputs: Sequence[Mapping[str, Any]],
+    v2: Mapping[pd.Timestamp, V2Rows],
+    v2_run: Mapping[str, Any],
     save_every: int = 1,
 ) -> list[CycleRecord]:
     """Publish ``fc.times`` in order (each its own transaction), the drivers stepped as they go;
-    their states are saved after every ``save_every``-th cycle and after the last.
+    their states are saved after every ``save_every``-th cycle and after the last. ``v2``
+    holds each issue time's v2 rows, from the run ``v2_run`` describes.
 
     If it raises, the drivers in memory may be ahead of what was published: the caller loads
     them again from ``store`` and catches up (:func:`catch_up`) before the next attempt.
     """
     if len(inputs) != len(fc.times):
         raise ValueError("one inputs record per issue time")
+    missing = [t for t in fc.times if t not in v2]
+    if missing:
+        raise CycleRefused(f"no v2 rows for {len(missing)} issue times, from {missing[0]}")
     out = []
     last = last_published(engine, region_id)
     n = len(fc.times)
@@ -473,6 +629,7 @@ def publish(
             raise CycleRefused(f"{t} does not follow the last published issue time {last}")
         lower, upper, selected = step_drivers(drivers, fc, k)
         rows = cycle_rows(fc, k, lower, upper)
+        rows.v2 = v2[t]
         save = (k + 1) % save_every == 0 or k == n - 1
         with engine.begin() as conn:
             inserted = insert_cycle(conn, runs, region_id, rows)
@@ -480,10 +637,10 @@ def publish(
                 text(
                     """
                     INSERT INTO live_cycles (region_id, issue_time, kind, retrain, market_last,
-                        inputs, rows, cqr, checks, git_sha, started_at, finished_at)
+                        inputs, rows, cqr, anomalies, checks, git_sha, started_at, finished_at)
                     VALUES (:r, :t, :kind, :retrain, :m, CAST(:inputs AS jsonb),
-                            CAST(:rows AS jsonb), CAST(:cqr AS jsonb), CAST(:checks AS jsonb),
-                            :sha, :start, :end)
+                            CAST(:rows AS jsonb), CAST(:cqr AS jsonb), CAST(:v2 AS jsonb),
+                            CAST(:checks AS jsonb), :sha, :start, :end)
                     """
                 ),
                 {
@@ -495,6 +652,14 @@ def publish(
                     "inputs": json.dumps(dict(inputs[k]), default=str),
                     "rows": json.dumps(inserted),
                     "cqr": json.dumps({"selections": selected, "state_saved": save}),
+                    "v2": json.dumps(
+                        {
+                            "intervals": v2[t].n_intervals,
+                            "events": [str(e.first) for e in v2[t].events],
+                            "run": dict(v2_run),
+                        },
+                        default=str,
+                    ),
                     "checks": json.dumps({"read_back": "after commit"}),
                     "sha": sha,
                     "start": started.to_pydatetime(),

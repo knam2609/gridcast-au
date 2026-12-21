@@ -678,6 +678,7 @@ def live_backfill(
     import pandas as pd
 
     from gridcast.database.engine import get_engine
+    from gridcast.live.anomalies import V2Refused
     from gridcast.live.backfill import run_backfill
     from gridcast.live.cycle import CycleRefused
 
@@ -686,7 +687,7 @@ def live_backfill(
     end = pd.Timestamp(until, tz="UTC") if until else None
     try:
         out = run_backfill(get_engine(), cfg, region, sha, until=end)
-    except CycleRefused as exc:
+    except (CycleRefused, V2Refused) as exc:
         typer.echo(f"REFUSED: {exc}", err=True)
         raise typer.Exit(code=1) from exc
     if out.sample is not None:
@@ -694,9 +695,16 @@ def live_backfill(
             f"sample check: PASS ({len(out.sample['issue_times'])} issue times, "
             f"{out.sample['values']:,} values, none differ)"
         )
+    if out.v2_sample is not None:
+        typer.echo(
+            f"v2 sample check: PASS ({out.v2_sample['issue_times']} cut runs, "
+            f"{out.v2_sample['compared']:,} values and {out.v2_sample['events']} closed events, "
+            "none differ)"
+        )
     typer.echo(
         f"published {out.published} issue times ({out.first} to {out.last}; caught up "
-        f"{out.caught_up}); retrains {', '.join(out.retrains)}; post runs "
+        f"{out.caught_up}); v2 events {out.events} published, {out.open_events} open; "
+        f"retrains {', '.join(out.retrains)}; post runs "
         + ", ".join(f"{k} {v}" for k, v in out.runs.items())
         + "; seconds "
         + ", ".join(f"{k} {v:.0f}" for k, v in out.seconds.items())

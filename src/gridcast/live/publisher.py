@@ -18,8 +18,10 @@ from sqlalchemy import Engine, text
 
 from gridcast.config import AppConfig
 from gridcast.database.queries import load_market_frame
+from gridcast.live.anomalies import v2_for
 from gridcast.live.backfill import (
     HORIZON,
+    SAVE_EVERY,
     _slice,
     gfs_inputs,
     post_batch,
@@ -86,19 +88,24 @@ class Publisher:
             if k1:
                 caught = catch_up(engine, region, runs, store, self.drivers, _slice(fc, 0, k1))
             rest = _slice(fc, k1, len(times))
-            records = publish(
-                engine,
-                region,
-                runs,
-                store,
-                self.drivers,
-                rest,
-                kind="live",
-                sha=self.sha,
-                market_last=pd.Timestamp(market["interval_end"].max()),
-                inputs=gfs_inputs(engine, cfg, rest.times),
-                save_every=max(len(rest.times), 1),
-            )
+            records, once = [], None
+            if len(rest.times):
+                once, _ = v2_for(engine, cfg, region, runs["demand_quantiles"], rest)
+                records = publish(
+                    engine,
+                    region,
+                    runs,
+                    store,
+                    self.drivers,
+                    rest,
+                    kind="live",
+                    sha=self.sha,
+                    market_last=pd.Timestamp(market["interval_end"].max()),
+                    inputs=gfs_inputs(engine, cfg, rest.times),
+                    v2=once.by_issue,
+                    v2_run=once.record(),
+                    save_every=SAVE_EVERY,
+                )
         except Exception:
             self.drivers = None  # loaded again (and caught up) at the next tick
             raise
@@ -108,6 +115,8 @@ class Publisher:
             "first": str(rest.times[0]) if len(rest.times) else None,
             "last_published": str(rest.times[-1]) if len(rest.times) else str(last),
             "retrains": sorted(set(rest.retrains)),
+            "v2": once.record() if once is not None else None,
+            "events": sum(len(r.events) for r in once.by_issue.values()) if once else 0,
             "inserted": {
                 p: sum(r.rows[p]["rows"] for r in records)
                 for p in (records[0].rows if records else {})

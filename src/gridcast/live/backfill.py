@@ -28,6 +28,7 @@ from sqlalchemy import Engine, text
 from gridcast.config import AppConfig
 from gridcast.database.queries import load_market_frame
 from gridcast.forecasting.origins import nem_midnight_utc
+from gridcast.live.anomalies import sample_check_v2, sample_times, v2_for
 from gridcast.live.continuation import LIVE_SET, live_batches
 from gridcast.live.cycle import (
     ISSUE_MINUTES,
@@ -54,6 +55,7 @@ log = get_logger(__name__)
 
 SAMPLE = 20
 SAMPLE_SEED = 704  # M7 step 4
+V2_SAMPLE = 10  # v2 cut runs (about 52 s each), the first of each NEM month among them
 SAVE_EVERY = 48  # the backfill saves the CQR states once a day of issue times (and at its end)
 HORIZON = pd.Timedelta(hours=24)
 
@@ -205,6 +207,9 @@ class BackfillOutcome:
     caught_up: int
     retrains: list[str]
     sample: dict[str, Any] | None
+    v2_sample: dict[str, Any] | None
+    events: int  # v2 events published
+    open_events: int  # not closed at the backfill's end (published by the worker)
     seconds: dict[str, float]
 
 
@@ -238,6 +243,7 @@ def run_backfill(
     *,
     until: pd.Timestamp | None = None,
     sample: int = SAMPLE,
+    v2_sample: int = V2_SAMPLE,
     seed: int = SAMPLE_SEED,
     save_every: int = SAVE_EVERY,
 ) -> BackfillOutcome:
@@ -263,7 +269,8 @@ def run_backfill(
     fc = forecast(cfg, data, models.serving(retrain_rows, times), times)
     secs["forecasts"] = round(time.perf_counter() - t0, 1)
 
-    check = None
+    check = v2_check = None
+    once = None
     if not resume:
         t1 = time.perf_counter()
         check = sample_check(engine, cfg, region_id, market, fc, models, retrain_rows, sample, seed)
@@ -271,6 +278,18 @@ def run_backfill(
         if not check["passed"]:
             raise CycleRefused(
                 f"the sample check failed: {check['differ']} of {check['values']} values differ"
+            )
+        t1 = time.perf_counter()
+        once, band = v2_for(engine, cfg, region_id, None, fc)
+        secs["v2"] = once.seconds
+        v2_times = sample_times(fc.times, v2_sample, seed)
+        v2_check = sample_check_v2(engine, cfg, region_id, band, once, v2_times)
+        secs["v2_sample_check"] = round(time.perf_counter() - t1 - once.seconds, 1)
+        del band
+        if not v2_check["passed"]:
+            raise CycleRefused(
+                f"v2's sample check failed: {v2_check['differ']} of {v2_check['compared']} values "
+                f"and {v2_check['events_differ']} events differ"
             )
         seeds = seed_states(engine, cfg, region_id)
         runs = create_post_runs(
@@ -285,6 +304,7 @@ def run_backfill(
                     for lv, p in seeds.items()
                 },
                 "sample_check": check,
+                "v2_sample_check": v2_check,
             },
         )
         store = state_store(cfg, post_batch(engine, runs["demand_point"]))
@@ -302,8 +322,11 @@ def run_backfill(
         caught = catch_up(engine, region_id, runs, store, drivers, _slice(fc, k0, k1))
         secs["catch_up"] = round(time.perf_counter() - t1, 1)
         k0 = k1
-    t1 = time.perf_counter()
     rest = _slice(fc, k0, len(times))
+    if once is None:  # resumed: v2 for the rest, after the published post band
+        once, _ = v2_for(engine, cfg, region_id, runs["demand_quantiles"], rest)
+        secs["v2"] = once.seconds
+    t1 = time.perf_counter()
     records = publish(
         engine,
         region_id,
@@ -315,6 +338,8 @@ def run_backfill(
         sha=sha,
         market_last=market_last,
         inputs=gfs_inputs(engine, cfg, rest.times),
+        v2=once.by_issue,
+        v2_run=once.record(),
         save_every=save_every,
     )
     secs["publish"] = round(time.perf_counter() - t1, 1)
@@ -328,6 +353,9 @@ def run_backfill(
         caught,
         sorted(set(fc.retrains)),
         check,
+        v2_check,
+        sum(len(r.events) for r in once.by_issue.values()),
+        once.open_events,
         secs,
     )
 
