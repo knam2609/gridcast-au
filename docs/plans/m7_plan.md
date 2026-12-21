@@ -275,7 +275,20 @@ Once MMSDM February 2027 is published:
          - **A dry run on the trial copy** (to 18 Dec 15:30): 60.5 s, peak 6.3 GB; 22,770 intervals, 50 events closed, none open. Cut runs at 31 Oct and 30 Nov 14:00 UTC equalled it (13.9 M and 14.1 M values, 18 and 33 events, none differing).
          - **A gap in the as-received series stops v2, and with it the cycle** (the frozen detectors need a complete grid), until the daily archive fills it (at most about two days). The backfill's period has none; step 5's monitoring flags a stalled cycle.
        - **Retrains as a child process (`live/retrains.py`):** each `full` tick, after the cycles, the earliest scheduled retrain after the holdout's whose NEM date has come and that is not stored starts as `gridcast live-retrain <day>` (step 3's command, unchanged) once the as-received ERA5 covers its date (the child checks the exact cutoff), with its output in `live/logs/retrain_<day>.log`; later ticks poll it. A child that ends without storing the retrain fails the step and is started again no sooner than 6 hours later; one stored with a failed check is not served and not restarted (the `retrain_failed` alarm, step 5).
-       - **Next:** a second trial (the copy recreated): a backfill to 5 Oct interrupted and resumed, then the worker's cycle step publishing the rest in one tick, interrupted and resumed; then step 4d.
+       - **Second trial** (2026-12-21/22; the copy recreated at the amended 0012, code at `0609ad4`; the main database untouched):
+         - **Backfill to 5 Oct 14:00:**
+           - The forecast sample check passed: 20 issue times, 63,360 values.
+           - The v2 sample check passed: 10 cut runs, 136,925,256 values, 34 events, none differing; 52–92 s per cut.
+           - Interrupted after 110 cycles (saves at 48 and 96). The database held 110 whole cycles and no partial one.
+           - The resume caught up 14 and published 131 more (2 events) in 440 s, peak 7.67 GB.
+         - **The worker's cycle step** (`Publisher.run()`, one long catch-up tick: 3,554 issue times due):
+           - Interrupted after 156 cycles.
+           - The second run caught up the 12 published since the last save (cycle 144), then published 3,399 issue times to 18 Dec 15:30 UTC: 44 events, 0 open. v2 took 120.5 s; 2.18 h in all, about 2 s per cycle, peak 7.39 GB.
+         - **The database after both:**
+           - 3,796 cycles (241 backfill, 3,555 from the cycle step), no gaps, 79 state saves.
+           - The 2026-08-01 retrain served up to 31 Oct 13:30 UTC; 2026-11-01 served from 31 Oct 14:00 UTC (1 Nov NEM).
+           - 1,093,248 quantile rows (3,796 × 288), 182,160 v2 rows and 50 events.
+           - One fresh v2 run over the whole period (112.7 s) gives every stored v2 row and all 50 events exactly, matching the dry run's 50 despite three interruptions.
      - **4d, serving:** the API (`post` split, refreshed as cycles publish; monitoring endpoints; the OpenAPI contract) and the dashboard's Monitoring page.
        - **Question round (2026-12-22); the user chose every recommendation:**
          - **The post split in the API:** the catalogue finds the six post runs (`model_runs` with `evaluation_set` `post`) and takes the split's extent from `live_cycles`, re-read when older than about 30 s, so a new cycle shows within a minute without a restart. No `publications` rows for post: each cycle's bit-exact read-back plays the role of M5's P1. Rejected: a `publications` row per product and cycle.
