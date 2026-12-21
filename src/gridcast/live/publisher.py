@@ -36,6 +36,7 @@ from gridcast.live.cycle import (
     find_post_runs,
     last_published,
     publish,
+    published_retrains,
 )
 from gridcast.live.forecast import ModelStore, cycle_data, forecast, stored_retrains
 
@@ -80,10 +81,14 @@ class Publisher:
         try:
             market = load_market_frame(engine, region)
             data = cycle_data(engine, cfg, region, market, times[-1] + HORIZON)
-            fc = forecast(
-                cfg, data, self.models.serving(stored_retrains(engine, region), times), times
-            )
             k1 = int((times <= last).sum())
+            stored = stored_retrains(engine, region)
+            models = self.models.serving(stored, times)
+            if k1:  # catch-up: each published issue time with the retrain it recorded
+                models[:k1] = self.models.by_label(
+                    stored, published_retrains(engine, region, times[:k1])
+                )
+            fc = forecast(cfg, data, models, times)
             caught = 0
             if k1:
                 caught = catch_up(engine, region, runs, store, self.drivers, _slice(fc, 0, k1))

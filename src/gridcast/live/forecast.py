@@ -166,11 +166,19 @@ class ModelStore:
         pos = starts.searchsorted(times, side="right") - 1
         if (pos < 0).any():
             raise ForecastRefused(f"no stored live retrain serves {times[pos < 0][0]}")
+        return self.by_label(rows, [labels[int(k)] for k in pos])
+
+    def by_label(
+        self, rows: Sequence[tuple[dict[str, Any], dict[str, Any]]], labels: Sequence[str]
+    ) -> list[RetrainModels]:
+        """The stored retrains named ``labels`` (e.g. those published cycles recorded)."""
+        index = {str(p["config"]["retrain"]): k for k, (p, _) in enumerate(rows)}
         out = []
-        for k in (int(p) for p in pos):
-            label = labels[k]
+        for label in labels:
+            if label not in index:
+                raise ForecastRefused(f"the {label} retrain is not stored")
             if label not in self._loaded:
-                self._loaded[label] = load_retrain(self.cfg, *rows[k])
+                self._loaded[label] = load_retrain(self.cfg, *rows[index[label]])
             out.append(self._loaded[label])
         return out
 

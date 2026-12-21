@@ -40,6 +40,7 @@ from gridcast.live.cycle import (
     find_post_runs,
     last_published,
     publish,
+    published_retrains,
 )
 from gridcast.live.forecast import (
     CycleForecasts,
@@ -266,7 +267,13 @@ def run_backfill(
     retrain_rows = stored_retrains(engine, region_id)
     models = ModelStore(cfg)
     data = cycle_data(engine, cfg, region_id, market, times[-1] + HORIZON)
-    fc = forecast(cfg, data, models.serving(retrain_rows, times), times)
+    serving = models.serving(retrain_rows, times)
+    if resume and last is not None:  # published issue times: the retrain each recorded
+        k_pub = int((times <= last).sum())
+        serving[:k_pub] = models.by_label(
+            retrain_rows, published_retrains(engine, region_id, times[:k_pub])
+        )
+    fc = forecast(cfg, data, serving, times)
     secs["forecasts"] = round(time.perf_counter() - t0, 1)
 
     check = v2_check = None

@@ -591,6 +591,24 @@ def last_published(engine: Engine, region_id: str) -> pd.Timestamp | None:
     return None if value is None else pd.Timestamp(value).tz_convert("UTC")
 
 
+def published_retrains(engine: Engine, region_id: str, times: pd.DatetimeIndex) -> list[str]:
+    """The retrain each published issue time of ``times`` recorded (a catch-up recomputes
+    them with it, whatever has been stored since)."""
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT issue_time, retrain FROM live_cycles WHERE region_id = :r "
+                "AND issue_time BETWEEN :a AND :b"
+            ),
+            {"r": region_id, "a": times[0].to_pydatetime(), "b": times[-1].to_pydatetime()},
+        ).all()
+    recorded = {pd.Timestamp(t).tz_convert("UTC"): str(r) for t, r in rows}
+    missing = [t for t in times if t not in recorded]
+    if missing:
+        raise CycleRefused(f"{missing[0]} is not published: nothing to catch up with")
+    return [recorded[t] for t in times]
+
+
 def publish(
     engine: Engine,
     region_id: str,

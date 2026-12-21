@@ -19,6 +19,7 @@ from gridcast.live.cycle import (
     find_post_runs,
     last_published,
     publish,
+    published_retrains,
 )
 from tests.live_cycle_fixtures import V2_RUN, FakeDriver, H, forecasts, v2_rows
 
@@ -206,6 +207,10 @@ def test_catching_up_requires_every_published_row_again(
     other.quantiles["q975"][2, 0] += 1
     with pytest.raises(CycleRefused, match="the stored rows differ"):
         catch_up(db, "VIC1", runs, store, {lv: FakeDriver(lv, start) for lv in LEVELS}, other)
+    # A catch-up recomputes each issue time with the retrain it recorded.
+    assert published_retrains(db, "VIC1", fc.times) == ["2026-08-01"] * 3
+    with pytest.raises(CycleRefused, match="is not published"):
+        published_retrains(db, "VIC1", forecasts("2026-09-30 15:00", 2).times)
     # Nothing published beyond the last cycle can be caught up with.
     with pytest.raises(CycleRefused, match="is not published"):
         catch_up(

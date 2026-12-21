@@ -153,3 +153,10 @@ def test_the_newest_stored_retrain_at_or_before_each_issue_time_serves_it(
     assert [m.label for m in store.serving(rows[:1], times)] == ["2026-08-01"] * 3
     with pytest.raises(ForecastRefused):
         store.serving(rows, pd.DatetimeIndex(["2026-07-31 13:30"], tz="UTC"))
+    # A catch-up serves each published issue time with the retrain it recorded.
+    assert [m.label for m in store.by_label(rows, ["2026-08-01", "2026-11-01"])] == [
+        "2026-08-01",
+        "2026-11-01",
+    ]
+    with pytest.raises(ForecastRefused, match="2027-02-01 retrain is not stored"):
+        store.by_label(rows, ["2027-02-01"])
