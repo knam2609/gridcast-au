@@ -277,6 +277,58 @@ Once MMSDM February 2027 is published:
        - **Retrains as a child process (`live/retrains.py`):** each `full` tick, after the cycles, the earliest scheduled retrain after the holdout's whose NEM date has come and that is not stored starts as `gridcast live-retrain <day>` (step 3's command, unchanged) once the as-received ERA5 covers its date (the child checks the exact cutoff), with its output in `live/logs/retrain_<day>.log`; later ticks poll it. A child that ends without storing the retrain fails the step and is started again no sooner than 6 hours later; one stored with a failed check is not served and not restarted (the `retrain_failed` alarm, step 5).
        - **Next:** a second trial (the copy recreated): a backfill to 5 Oct interrupted and resumed, then the worker's cycle step publishing the rest in one tick, interrupted and resumed; then step 4d.
      - **4d, serving:** the API (`post` split, refreshed as cycles publish; monitoring endpoints; the OpenAPI contract) and the dashboard's Monitoring page.
+       - **Question round (2026-12-22); the user chose every recommendation:**
+         - **The post split in the API:** the catalogue finds the six post runs (`model_runs` with `evaluation_set` `post`) and takes the split's extent from `live_cycles`, re-read when older than about 30 s, so a new cycle shows within a minute without a restart. No `publications` rows for post: each cycle's bit-exact read-back plays the role of M5's P1. Rejected: a `publications` row per product and cycle.
+         - **Recompute and explain** answer "not available for the post split" at post issue times, and the dashboard hides those two panels there; the API's startup load stays as M5 made it (P's events get M4's evidence, SHAP included, at the judgment). Rejected: the live retrains' boosters and a feature context reloaded as data arrive.
+         - **Monitoring in 4d is what is stored now:** worker ticks and feed steps, the published cycles (durations, serving retrain, v2 intervals and events, open events) and the retrain step, in `/v1/monitor/…` and the Monitoring page. Step 5 adds the alarms, rolling accuracy and coverage, the alert rate and drift to both. Rejected: all monitoring in step 5.
+       - **Built:**
+         - **The live preflight also checks v2's recipe hash** against `anomalies_v2.frozen_config_hash`. Each post run records the frozen hashes it was checked against: C `config_hash`, CQR `interval_config_hash`, QR `qr_config_hash`, and v2 `anomaly_config_hash` with `recipe_version` 2.
+         - **The post split in the API.**
+           - The catalogue's live part (`load_live`) holds:
+             - the six post runs;
+             - per product, the issue-time range and row count summed from `live_cycles.rows`, with missing pairs = cycles × 288 − rows;
+             - the post anomaly run, refused unless it is `anomalies_v2`, recipe 2, with the frozen hash;
+             - the actuals window.
+           - The live part is re-read once the last attempt is more than 30 s old. A failed re-read keeps the catalogue as it was and is logged.
+           - A post run that fails its check degrades `/health` (check `post`) but leaves M5's dev and holdout events served.
+           - `split_of` maps issue times from the live start to `post`. Before the first cycle such an issue time answers 404 ("nothing is published for the post split yet"), not 503.
+           - Meta gains `splits.post` and each product's post split (`publication_id` null).
+           - The `archive_not_live` disclosure keeps its key; its text says the post split is published live once a cycle exists.
+           - Recompute and explain answer 404 at post issue times.
+           - Live events carry `evidence` `{}` (described in the schema).
+         - **Monitoring endpoints** (`api/monitor.py`; read on every request, empty before migrations 0011 and 0012):
+           - `/v1/monitor/status` serves:
+             - the latest tick;
+             - each step's last result, last success (within 7 days) and 24-hour runs and failures;
+             - the feeds' newest rows: dispatch, generation, official, GFS run and usable time, ERA5 at every site;
+             - the cycle counts with the next issue time, the events, and the open events at the end of the newest cycle's v2 run;
+             - the stored live retrains, the serving one, the next scheduled and any due.
+           - `/v1/monitor/cycles` (≤ 7 days) and `/v1/monitor/ticks` (≤ 2 days) default to the last 24 hours.
+           - The 422 table and the no-500 search cover them.
+           - `docs/openapi.json` was regenerated. Every change is additive except `publication_id`, which is now nullable.
+         - **The dashboard.**
+           - From the API, the cache keeps only replies that can no longer change (`settled`):
+             - a forecast, an explanation or an event once served;
+             - an evolution once it holds the newest issue time before its target;
+             - a NEM day of actuals once all 288 intervals are stored.
+           - Meta, health, monitoring and the event list are fetched on every run. A snapshot still keeps every reply below 500.
+           - The Monitoring page is offered only from the API, never exported to a snapshot. It shows:
+             - four metrics: the last tick, the newest issue time, the cycles, and the serving retrain;
+             - tables of the feeds, the steps, the failed ticks and the retrains;
+             - the last 24 hours of cycle wall times, with state saves marked.
+           - The explain page shows a note at post issue times.
+           - The smoke check adds a post moment and the Monitoring page; an explanation's post note is not a failure.
+         - **Tests:** unit 1,005 passed; integration `test_api_post.py` (the split appearing after the refresh interval, post forecasts, events and refusals, the monitoring endpoints on stored ticks and cycles).
+         - **A test fix:** the first full integration run since `0609ad4` failed 24 later tests with "I/O operation on closed file". That commit's `ingest-received` lock test runs the CLI under `CliRunner`. The CLI configures logging to the stderr of the moment, and structlog caches its loggers. The test now stubs the CLI's logging setup.
+         - **On the trial copy** (read-only):
+           - `/v1/monitor/status` took 0.08 s with 1,491 cycles published.
+           - Its post anomaly run predates the recorded hashes, so `/health` was degraded with that reason while the dev and holdout events served.
+           - The dashboard smoke against the API on the copy (uvicorn, port 8765) passed 27 of 30 page runs:
+             - forecast, anomaly and evolution pages at dev, holdout and post moments (including 17 Oct and 3 Nov 2026);
+             - the post note on the explain page;
+             - the Monitoring page with its chart, in 0.20 s.
+           - The 3 failures were the explain page at dev and holdout moments: the copy was made without the data of `forecasts`, so M2's stored forecasts are not in it.
+         - **Tests:** integration 148 passed (the full suite).
    - **Trial** (one tick from the uncommitted tree against the emptied test database, the real sources): 745 s, every step ok. It stored the market and supply rows from 1 Oct (the daily archive, then two days of current reports; 576 report files at NEMWeb's one request a second took most of the time), completed two days the current reports had half filled (118 intervals already stored, none changed), 323 GFS runs under the backfill rule up to the handover's day-old limit, and ERA5 to 15 Dec 23:00 UTC. A steady tick fetches one report file.
 5. **Monitoring:** the checks and alarms, the thresholds from the holdout (config), `make monitor-status`, the host watcher (`make notify-install`), and `gridcast monitor-selftest`. Its run (O5) is stored before go-live.
 6. **Go-live:** move the worker's worktree to the go-live commit, run `gridcast live-backfill` once, then start the worker's cycles; the 7-day burn-in; the clock's start written into this plan and committed before the burn-in ends. The handoff is updated weekly until the judgment.

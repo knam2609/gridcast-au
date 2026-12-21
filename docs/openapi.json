@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "GridCast-AU API",
-    "description": "Read-only archive of GridCast-AU's scored outputs for Victoria (VIC1): LightGBM C demand forecasts with CQR prediction intervals, the M1 price baselines, actuals and anomaly events (recipe v2), for issue times 1 Aug 2023 → 30 Sep 2026 (NEM time). Timestamps are ISO 8601 in UTC; inputs need an explicit offset (`Z`, or `%2B10:00` in a query string). See `/v1/meta` for provenance, scored metrics, disclosures and licences.",
+    "description": "Read-only archive of GridCast-AU's scored outputs for Victoria (VIC1): LightGBM C demand forecasts with CQR prediction intervals, the M1 price baselines, actuals and anomaly events (recipe v2), for issue times 1 Aug 2023 → 30 Sep 2026 (NEM time), then the live (`post`) split from 1 Oct 2026 as its 30-minute cycles publish (recompute and explain serve dev and holdout only). Timestamps are ISO 8601 in UTC; inputs need an explicit offset (`Z`, or `%2B10:00` in a query string). See `/v1/meta` for provenance, scored metrics, disclosures and licences.",
     "version": "1"
   },
   "paths": {
@@ -12,7 +12,7 @@
           "service"
         ],
         "summary": "Health",
-        "description": "Database, publications (the latest attempt of each succeeded), anomaly runs, and\nwhat recompute and explain need: the feature context and every model file.",
+        "description": "Database, publications (the latest attempt of each succeeded), anomaly runs, the\nlive (post) runs, and what recompute and explain need: the feature context and every\nmodel file.",
         "operationId": "health_health_get",
         "responses": {
           "200": {
@@ -818,6 +818,264 @@
           }
         }
       }
+    },
+    "/v1/monitor/status": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Monitor Status",
+        "description": "The live worker now: its latest tick and each step's record, the feeds' newest\nrows, the published cycles and the live retrains (alarms come in step 5).",
+        "operationId": "monitor_status_v1_monitor_status_get",
+        "parameters": [
+          {
+            "name": "region",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "NEM region; only VIC1 is published",
+              "default": "VIC1",
+              "title": "Region"
+            },
+            "description": "NEM region; only VIC1 is published"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorStatus"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Valid input, nothing published there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database or a product is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/monitor/cycles": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Monitor Cycles",
+        "description": "The published cycles of the issue times in [start, end): what each read, served,\ntook and published.",
+        "operationId": "monitor_cycles_v1_monitor_cycles_get",
+        "parameters": [
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Issue times from (default: end − 24 h)",
+              "title": "Start"
+            },
+            "description": "Issue times from (default: end − 24 h)"
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Issue times before (default: now); at most 7 days after start",
+              "title": "End"
+            },
+            "description": "Issue times before (default: now); at most 7 days after start"
+          },
+          {
+            "name": "region",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "NEM region; only VIC1 is published",
+              "default": "VIC1",
+              "title": "Region"
+            },
+            "description": "NEM region; only VIC1 is published"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Cycles"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Valid input, nothing published there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database or a product is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/monitor/ticks": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Monitor Ticks",
+        "description": "The worker's ticks started in [start, end), each with its steps' outcomes.",
+        "operationId": "monitor_ticks_v1_monitor_ticks_get",
+        "parameters": [
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Ticks started from (default: end − 24 h)",
+              "title": "Start"
+            },
+            "description": "Ticks started from (default: end − 24 h)"
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Ticks started before (default: now); at most 2 days after start",
+              "title": "End"
+            },
+            "description": "Ticks started before (default: now); at most 2 days after start"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticks"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Valid input, nothing published there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database or a product is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -975,7 +1233,8 @@
             "type": "string",
             "enum": [
               "dev",
-              "holdout"
+              "holdout",
+              "post"
             ],
             "title": "Split"
           },
@@ -1038,7 +1297,8 @@
           "evidence": {
             "additionalProperties": true,
             "type": "object",
-            "title": "Evidence"
+            "title": "Evidence",
+            "description": "M4's evidence (dev, holdout); empty for post (live) events, whose evidence is computed once at the judgment"
           }
         },
         "type": "object",
@@ -1117,7 +1377,8 @@
             "type": "string",
             "enum": [
               "dev",
-              "holdout"
+              "holdout",
+              "post"
             ],
             "title": "Split"
           },
@@ -1182,7 +1443,8 @@
             "type": "string",
             "enum": [
               "dev",
-              "holdout"
+              "holdout",
+              "post"
             ],
             "title": "Split"
           },
@@ -1306,6 +1568,221 @@
         "title": "Build",
         "description": "The code this API runs."
       },
+      "CycleRecord": {
+        "properties": {
+          "issue_time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Issue Time"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "backfill",
+              "live"
+            ],
+            "title": "Kind"
+          },
+          "retrain": {
+            "type": "string",
+            "title": "Retrain",
+            "description": "The live retrain that served it"
+          },
+          "market_last": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Market Last",
+            "description": "The newest stored interval the cycle read"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Finished At"
+          },
+          "seconds": {
+            "type": "number",
+            "title": "Seconds"
+          },
+          "demand_rows": {
+            "type": "integer",
+            "title": "Demand Rows",
+            "description": "LightGBM C rows published (≤ 288)"
+          },
+          "state_saved": {
+            "type": "boolean",
+            "title": "State Saved"
+          },
+          "v2_intervals": {
+            "type": "integer",
+            "title": "V2 Intervals"
+          },
+          "v2_events": {
+            "type": "integer",
+            "title": "V2 Events"
+          },
+          "git_sha": {
+            "type": "string",
+            "title": "Git Sha"
+          }
+        },
+        "type": "object",
+        "required": [
+          "issue_time",
+          "kind",
+          "retrain",
+          "market_last",
+          "started_at",
+          "finished_at",
+          "seconds",
+          "demand_rows",
+          "state_saved",
+          "v2_intervals",
+          "v2_events",
+          "git_sha"
+        ],
+        "title": "CycleRecord"
+      },
+      "CycleStatus": {
+        "properties": {
+          "published": {
+            "type": "integer",
+            "title": "Published"
+          },
+          "backfill": {
+            "type": "integer",
+            "title": "Backfill"
+          },
+          "live": {
+            "type": "integer",
+            "title": "Live"
+          },
+          "first_issue": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Issue"
+          },
+          "last_issue": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Issue"
+          },
+          "last_finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Finished At"
+          },
+          "next_issue": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Next Issue",
+            "description": "The next issue time to publish"
+          },
+          "events": {
+            "type": "integer",
+            "title": "Events",
+            "description": "Post anomaly events published (closed)"
+          },
+          "open_events": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Events",
+            "description": "Events still open at the end of the v2 run that published the newest cycle (published once they close)"
+          },
+          "open_events_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Events At",
+            "description": "The end of that v2 run"
+          }
+        },
+        "type": "object",
+        "required": [
+          "published",
+          "backfill",
+          "live",
+          "first_issue",
+          "last_issue",
+          "last_finished_at",
+          "next_issue",
+          "events",
+          "open_events",
+          "open_events_at"
+        ],
+        "title": "CycleStatus"
+      },
+      "Cycles": {
+        "properties": {
+          "region": {
+            "type": "string",
+            "title": "Region"
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time",
+            "title": "End"
+          },
+          "cycles": {
+            "items": {
+              "$ref": "#/components/schemas/CycleRecord"
+            },
+            "type": "array",
+            "title": "Cycles",
+            "description": "Issue times in [start, end), oldest first"
+          }
+        },
+        "type": "object",
+        "required": [
+          "region",
+          "start",
+          "end",
+          "cycles"
+        ],
+        "title": "Cycles"
+      },
       "DemandEvolution": {
         "properties": {
           "region": {
@@ -1355,7 +1832,8 @@
             "type": "string",
             "enum": [
               "dev",
-              "holdout"
+              "holdout",
+              "post"
             ],
             "title": "Split"
           },
@@ -1559,7 +2037,8 @@
             "type": "string",
             "enum": [
               "dev",
-              "holdout"
+              "holdout",
+              "post"
             ],
             "title": "Split"
           },
@@ -1763,7 +2242,8 @@
             "type": "string",
             "enum": [
               "dev",
-              "holdout"
+              "holdout",
+              "post"
             ],
             "title": "Split"
           },
@@ -1872,6 +2352,98 @@
           "contribution_mw"
         ],
         "title": "FeatureContribution"
+      },
+      "FeedStatus": {
+        "properties": {
+          "market_last": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Market Last",
+            "description": "Newest dispatch interval end stored"
+          },
+          "generation_last": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Last",
+            "description": "Newest generation interval end"
+          },
+          "official_last": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Official Last",
+            "description": "Newest interval end of the official (next-day public) market layer"
+          },
+          "gfs_last_run": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gfs Last Run",
+            "description": "Newest GFS run initialisation stored"
+          },
+          "gfs_available_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gfs Available At",
+            "description": "When that run became usable"
+          },
+          "era5_last": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Era5 Last",
+            "description": "Newest ERA5 hour stored at every weather site (the least of the sites')"
+          }
+        },
+        "type": "object",
+        "required": [
+          "market_last",
+          "generation_last",
+          "official_last",
+          "gfs_last_run",
+          "gfs_available_at",
+          "era5_last"
+        ],
+        "title": "FeedStatus"
       },
       "FitUsed": {
         "properties": {
@@ -2269,6 +2841,47 @@
         ],
         "title": "MetricSet"
       },
+      "MonitorStatus": {
+        "properties": {
+          "region": {
+            "type": "string",
+            "title": "Region"
+          },
+          "now": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Now"
+          },
+          "live_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Live Start"
+          },
+          "worker": {
+            "$ref": "#/components/schemas/WorkerStatus"
+          },
+          "feeds": {
+            "$ref": "#/components/schemas/FeedStatus"
+          },
+          "cycles": {
+            "$ref": "#/components/schemas/CycleStatus"
+          },
+          "retrains": {
+            "$ref": "#/components/schemas/RetrainStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "region",
+          "now",
+          "live_start",
+          "worker",
+          "feeds",
+          "cycles",
+          "retrains"
+        ],
+        "title": "MonitorStatus"
+      },
       "PriceForecast": {
         "properties": {
           "region": {
@@ -2284,7 +2897,8 @@
             "type": "string",
             "enum": [
               "dev",
-              "holdout"
+              "holdout",
+              "post"
             ],
             "title": "Split"
           },
@@ -2436,7 +3050,8 @@
             "type": "string",
             "enum": [
               "dev",
-              "holdout"
+              "holdout",
+              "post"
             ],
             "title": "Split"
           },
@@ -2469,8 +3084,16 @@
             "title": "Missing Pairs"
           },
           "publication_id": {
-            "type": "integer",
-            "title": "Publication Id"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publication Id",
+            "description": "The publications row (dev, holdout); None for post, published by cycles"
           },
           "published_at": {
             "anyOf": [
@@ -2526,7 +3149,8 @@
             "type": "string",
             "enum": [
               "dev",
-              "holdout"
+              "holdout",
+              "post"
             ],
             "title": "Split"
           },
@@ -2667,6 +3291,100 @@
         ],
         "title": "RecomputeLead"
       },
+      "Retrain": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label",
+            "description": "The retrain's NEM date"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/RetrainModel"
+            },
+            "type": "array",
+            "title": "Models"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "models"
+        ],
+        "title": "Retrain"
+      },
+      "RetrainModel": {
+        "properties": {
+          "model_name": {
+            "type": "string",
+            "title": "Model Name"
+          },
+          "run_id": {
+            "type": "integer",
+            "title": "Run Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model_name",
+          "run_id",
+          "status"
+        ],
+        "title": "RetrainModel"
+      },
+      "RetrainStatus": {
+        "properties": {
+          "stored": {
+            "items": {
+              "$ref": "#/components/schemas/Retrain"
+            },
+            "type": "array",
+            "title": "Stored",
+            "description": "The live retrains stored, oldest first"
+          },
+          "serving": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Serving",
+            "description": "The newest retrain with both models successful"
+          },
+          "next_scheduled": {
+            "type": "string",
+            "title": "Next Scheduled",
+            "description": "The next scheduled retrain after now"
+          },
+          "due": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due",
+            "description": "A scheduled retrain whose date has come, not stored"
+          }
+        },
+        "type": "object",
+        "required": [
+          "stored",
+          "serving",
+          "next_scheduled",
+          "due"
+        ],
+        "title": "RetrainStatus"
+      },
       "RunRef": {
         "properties": {
           "run_id": {
@@ -2749,6 +3467,30 @@
             "minItems": 2,
             "title": "Holdout",
             "description": "Issue times [start, end)"
+          },
+          "post": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Post",
+            "description": "Issue times [live start, last published + 30 min), growing as the live cycles publish; None before the first"
           }
         },
         "type": "object",
@@ -2757,6 +3499,236 @@
           "holdout"
         ],
         "title": "Splits"
+      },
+      "StepStatus": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "last_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last At",
+            "description": "Start of the latest tick that ran the step"
+          },
+          "last_ok": {
+            "type": "boolean",
+            "title": "Last Ok"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "last_ok_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Ok At",
+            "description": "Start of the latest tick in which it succeeded (within 7 days)"
+          },
+          "runs_24h": {
+            "type": "integer",
+            "title": "Runs 24H"
+          },
+          "failures_24h": {
+            "type": "integer",
+            "title": "Failures 24H"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "last_at",
+          "last_ok",
+          "last_error",
+          "last_ok_at",
+          "runs_24h",
+          "failures_24h"
+        ],
+        "title": "StepStatus"
+      },
+      "Tick": {
+        "properties": {
+          "tick_id": {
+            "type": "integer",
+            "title": "Tick Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "feeds",
+              "full"
+            ],
+            "title": "Mode"
+          },
+          "git_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Sha"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "seconds": {
+            "type": "number",
+            "title": "Seconds"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok",
+            "description": "Every step succeeded"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/TickStep"
+            },
+            "type": "array",
+            "title": "Steps"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tick_id",
+          "mode",
+          "git_sha",
+          "started_at",
+          "seconds",
+          "ok",
+          "steps"
+        ],
+        "title": "Tick"
+      },
+      "TickStep": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "seconds": {
+            "type": "number",
+            "title": "Seconds"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "The exception, when the step failed"
+          },
+          "detail": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Detail",
+            "description": "What the step did (rows stored, runs read, …)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "ok",
+          "seconds",
+          "error",
+          "detail"
+        ],
+        "title": "TickStep"
+      },
+      "Ticks": {
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time",
+            "title": "End"
+          },
+          "ticks": {
+            "items": {
+              "$ref": "#/components/schemas/Tick"
+            },
+            "type": "array",
+            "title": "Ticks",
+            "description": "Ticks started in [start, end), oldest first"
+          }
+        },
+        "type": "object",
+        "required": [
+          "start",
+          "end",
+          "ticks"
+        ],
+        "title": "Ticks"
+      },
+      "WorkerStatus": {
+        "properties": {
+          "last_tick": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Tick"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ticks_24h": {
+            "type": "integer",
+            "title": "Ticks 24H"
+          },
+          "failed_ticks_24h": {
+            "type": "integer",
+            "title": "Failed Ticks 24H"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/StepStatus"
+            },
+            "type": "array",
+            "title": "Steps",
+            "description": "Every step run within 7 days, by name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "last_tick",
+          "ticks_24h",
+          "failed_ticks_24h",
+          "steps"
+        ],
+        "title": "WorkerStatus"
       }
     }
   }

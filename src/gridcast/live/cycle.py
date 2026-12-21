@@ -161,6 +161,22 @@ def find_post_runs(engine: Engine, region_id: str) -> dict[str, int]:
     return out
 
 
+def frozen_hashes(cfg: AppConfig) -> dict[str, dict[str, Any]]:
+    """Per post product, the frozen recipe hashes its run records (the ones the live
+    preflight checked the configuration against)."""
+    return {
+        "demand_point": {"config_hash": cfg.backtest.frozen_ml_config_hash},
+        "demand_interval": {"interval_config_hash": cfg.intervals.frozen_config_hash},
+        "demand_quantiles": {"qr_config_hash": cfg.intervals.frozen_qr_config_hash},
+        "price_persistence": {},
+        "price_median_profile": {},
+        ANOMALY_PRODUCT: {
+            "anomaly_config_hash": cfg.anomalies_v2.frozen_config_hash,
+            "recipe_version": 2,
+        },
+    }
+
+
 def create_post_runs(
     engine: Engine, cfg: AppConfig, region_id: str, sha: str, extra: Mapping[str, Any]
 ) -> dict[str, int]:
@@ -170,11 +186,13 @@ def create_post_runs(
     batch = uuid.uuid4()
     out = {}
     with engine.begin() as conn:
+        hashes = frozen_hashes(cfg)
         for product, name, kind, target in POST_RUNS:
             config = {
                 "evaluation_set": POST,
                 "product": product,
                 "start": str(cfg.live.start),
+                **hashes[product],
                 **extra,
             }
             out[product] = int(

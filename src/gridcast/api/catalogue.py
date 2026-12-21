@@ -8,13 +8,18 @@
 * **Anomaly runs:** ``serving.anomaly_runs``, each checked to be a successful anomaly run of
   recipe v2 with the frozen v2 hash. Only their events are served.
 * **Actuals window:** first and last stored interval end of the region.
+* **The post split (M7, step 4d):** the live cycles' post runs (``model_runs`` with
+  ``evaluation_set`` ``post``), with the split's extent from ``live_cycles``; no
+  ``publications`` rows (each cycle's bit-exact read-back plays P1's role). This part, with
+  the actuals window, is re-read when older than :data:`LIVE_TTL_SECONDS`
+  (:func:`load_live`, :meth:`Catalogue.with_live`).
 
 Every connection is read-only (``default_transaction_read_only``).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pandas as pd
@@ -24,6 +29,9 @@ from gridcast.config import SERVING_PRODUCTS, SERVING_SPLITS, AppConfig
 from gridcast.forecasting.origins import nem_midnight_utc
 
 V2 = 2  # the anomaly recipe version served
+POST = "post"
+LIVE_TTL_SECONDS = 30.0
+POST_ANOMALIES = "anomalies"  # the post anomaly run's product
 
 
 def read_only_engine(url: str) -> Engine:
@@ -50,7 +58,7 @@ class Published:
     issue_times: int
     rows: int
     missing_pairs: int
-    publication_id: int
+    publication_id: int | None  # None: the post split (published by the live cycles)
     published_at: pd.Timestamp | None
 
     def covers(self, t: pd.Timestamp) -> bool:
@@ -107,9 +115,36 @@ class Catalogue:
     anomaly_runs: dict[str, AnomalyRunInfo]
     anomaly_problems: list[str] = field(default_factory=list)
     actuals: tuple[pd.Timestamp, pd.Timestamp] | None = None
+    live_start: pd.Timestamp | None = None  # the post split's first issue time
+    live_problems: list[str] = field(default_factory=list)  # the post runs' (not M5's)
 
     def split_of(self, t: pd.Timestamp) -> str:
-        return "dev" if t < self.holdout_start else "holdout"
+        if t < self.holdout_start:
+            return "dev"
+        if self.live_start is not None and t >= self.live_start:
+            return POST
+        return "holdout"
+
+    @property
+    def splits(self) -> tuple[str, ...]:
+        """The splits served: M5's, then post once the live cycles have published."""
+        post = any(s == POST for _, s in self.published)
+        return (*SERVING_SPLITS, POST) if post else SERVING_SPLITS
+
+    def with_live(self, live: LivePart) -> Catalogue:
+        """This catalogue with its post part and actuals window replaced by ``live``'s."""
+        published = {k: v for k, v in self.published.items() if k[1] != POST}
+        anomaly_runs = {k: v for k, v in self.anomaly_runs.items() if k != POST}
+        if live.anomaly is not None:
+            anomaly_runs[POST] = live.anomaly
+        return replace(
+            self,
+            published={**published, **live.published},
+            runs={**self.runs, **live.runs},
+            anomaly_runs=anomaly_runs,
+            live_problems=list(live.problems),
+            actuals=live.actuals,
+        )
 
     def get(self, product: str, split: str) -> Published | None:
         return self.published.get((product, split))
@@ -246,6 +281,130 @@ def _anomaly_runs(engine: Engine, cfg: AppConfig) -> tuple[dict[str, AnomalyRunI
     return out, problems
 
 
+@dataclass(frozen=True, slots=True)
+class LivePart:
+    """What the live cycles have published, and the actuals window."""
+
+    published: dict[tuple[str, str], Published]
+    runs: dict[int, RunInfo]
+    anomaly: AnomalyRunInfo | None
+    problems: list[str]
+    actuals: tuple[pd.Timestamp, pd.Timestamp] | None
+
+
+def _actuals(engine: Engine, region: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
+    with engine.connect() as conn:
+        window = conn.execute(
+            text(
+                "SELECT min(interval_end) AS lo, max(interval_end) AS hi FROM market_intervals "
+                "WHERE region_id = :r"
+            ),
+            {"r": region},
+        ).one()
+    return None if window.lo is None else (_ts(window.lo), _ts(window.hi))
+
+
+def _post_anomaly(
+    engine: Engine, cfg: AppConfig, run: RunInfo
+) -> tuple[AnomalyRunInfo | None, list[str]]:
+    found = {
+        "model_name": (run.model_name, "anomalies_v2"),
+        "recipe_version": (run.config.get("recipe_version"), V2),
+        "anomaly_config_hash": (
+            run.config.get("anomaly_config_hash"),
+            cfg.anomalies_v2.frozen_config_hash,
+        ),
+    }
+    bad = [f"{k} is {g!r}, expected {e!r}" for k, (g, e) in found.items() if g != e]
+    if bad:
+        return None, [f"post anomaly run {run.run_id}: " + ", ".join(bad)]
+    with engine.connect() as conn:
+        row = conn.execute(
+            text(
+                "SELECT count(*) AS n, min(first_interval_end) AS lo, "
+                "max(first_interval_end) AS hi FROM anomalies WHERE run_id = :r"
+            ),
+            {"r": run.run_id},
+        ).one()
+    lo, hi = row.lo, row.hi
+    info = AnomalyRunInfo(
+        POST, run, int(row.n), None if lo is None else _ts(lo), None if hi is None else _ts(hi)
+    )
+    return info, []
+
+
+def load_live(engine: Engine, cfg: AppConfig) -> LivePart:
+    """The post split as the live cycles have published it (nothing before the backfill)."""
+    region = cfg.serving.region
+    leads = cfg.forecast.horizon_steps
+    with engine.connect() as conn:
+        if conn.execute(text("SELECT to_regclass('live_cycles')")).scalar() is None:
+            # a database before migration 0012: nothing live yet
+            return LivePart({}, {}, None, [], _actuals(engine, region))
+        rows = conn.execute(
+            text(
+                """
+                SELECT run_id, batch_id::text AS batch_id, model_name, model_kind, status,
+                       git_sha, config
+                FROM model_runs
+                WHERE region_id = :r AND config ->> 'evaluation_set' = :post
+                ORDER BY run_id
+                """
+            ),
+            {"r": region, "post": POST},
+        ).all()
+        runs = {
+            str(r.config.get("product")): RunInfo(
+                int(r.run_id),
+                r.batch_id,
+                r.model_name,
+                r.model_kind,
+                r.status,
+                r.git_sha,
+                dict(r.config),
+            )
+            for r in rows
+        }
+        sums = ", ".join(
+            f"coalesce(sum((rows -> '{p}' ->> 'rows')::bigint), 0) AS {p}" for p in SERVING_PRODUCTS
+        )
+        cycles = conn.execute(
+            text(
+                f"SELECT count(*) AS n, min(issue_time) AS first, max(issue_time) AS last, "
+                f"max(finished_at) AS at, {sums} FROM live_cycles WHERE region_id = :r"
+            ),
+            {"r": region},
+        ).one()
+    published: dict[tuple[str, str], Published] = {}
+    if cycles.n and all(p in runs for p in SERVING_PRODUCTS):
+        for p in SERVING_PRODUCTS:
+            n_rows = int(getattr(cycles, p))
+            published[(p, POST)] = Published(
+                p,
+                POST,
+                runs[p].run_id,
+                runs[p].run_id,
+                _ts(cycles.first),
+                _ts(cycles.last),
+                int(cycles.n),
+                n_rows,
+                int(cycles.n) * leads - n_rows,
+                None,
+                _ts(cycles.at),
+            )
+    anomaly: AnomalyRunInfo | None = None
+    problems: list[str] = []
+    if POST_ANOMALIES in runs and published:
+        anomaly, problems = _post_anomaly(engine, cfg, runs[POST_ANOMALIES])
+    return LivePart(
+        published,
+        {r.run_id: r for r in runs.values()},
+        anomaly,
+        problems,
+        _actuals(engine, region),
+    )
+
+
 def load_catalogue(engine: Engine, cfg: AppConfig) -> Catalogue:
     region = cfg.serving.region
     with engine.connect() as conn:
@@ -296,4 +455,5 @@ def load_catalogue(engine: Engine, cfg: AppConfig) -> Catalogue:
         anomaly_runs=anomaly_runs,
         anomaly_problems=problems,
         actuals=None if window.lo is None else (_ts(window.lo), _ts(window.hi)),
-    )
+        live_start=nem_midnight_utc(str(cfg.live.start)),
+    ).with_live(load_live(engine, cfg))

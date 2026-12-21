@@ -15,20 +15,23 @@ KEYS = ("q025", "q100", "q250", "q750", "q900", "q975")
 H = 6
 
 
-def forecasts(start: str, n: int, missing: tuple[int, int] | None = None) -> CycleForecasts:
-    """``n`` issue times from ``start``; ``missing`` = (issue, lead) with no C forecast."""
+def forecasts(
+    start: str, n: int, missing: tuple[int, int] | None = None, h: int = H
+) -> CycleForecasts:
+    """``n`` issue times from ``start``, ``h`` leads each; ``missing`` = (issue, lead) with no
+    C forecast."""
     times = pd.date_range(pd.Timestamp(start, tz="UTC"), periods=n, freq="30min")
-    base = 5000 + np.arange(n * H, dtype=np.float32).reshape(n, H)
+    base = 5000 + np.arange(n * h, dtype=np.float32).reshape(n, h)
     point = base.copy()
     quantiles = {k: base + np.float32(10 * (j - 2.5)) for j, k in enumerate(KEYS)}
     if missing is not None:
         point[missing] = np.nan
     served = np.isfinite(point)
     price = {
-        "price_persistence": np.full((n, H), 80.5, np.float32),
-        "price_median_profile": np.full((n, H), 95.25, np.float32),
+        "price_persistence": np.full((n, h), 80.5, np.float32),
+        "price_median_profile": np.full((n, h), 95.25, np.float32),
     }
-    known = np.full((n, H), 5000.0)
+    known = np.full((n, h), 5000.0)
     return CycleForecasts(times, ["2026-08-01"] * n, point, quantiles, served, price, known)
 
 
@@ -115,4 +118,4 @@ def v2_rows(times: pd.DatetimeIndex, event_at: int | None = None) -> dict[pd.Tim
     return out
 
 
-V2_RUN = {"until": "test", "issue_times": 0, "seconds": 0.0, "open_events": 0}
+V2_RUN = {"until": "2026-09-30 15:00:00+00:00", "issue_times": 0, "seconds": 0.0, "open_events": 0}

@@ -232,6 +232,114 @@ def synthetic_events() -> list[dict[str, Any]]:
     return out
 
 
+# The monitoring endpoints (M7 step 4d): the worker now, fixed.
+MONITOR_NOW = dt.datetime(2026, 12, 22, 3, 7, tzinfo=UTC)
+
+
+def _monitor_tick(at: str, ok: bool) -> dict[str, Any]:
+    steps = [{"name": "market", "ok": True, "seconds": 1.2, "error": None, "detail": {}}]
+    if not ok:
+        steps.append(
+            {
+                "name": "cycle",
+                "ok": False,
+                "seconds": 0.4,
+                "error": "RuntimeError: gap",
+                "detail": {},
+            }
+        )
+    return {
+        "tick_id": 1,
+        "mode": "full",
+        "git_sha": "abc",
+        "started_at": at,
+        "seconds": 3.0,
+        "ok": ok,
+        "steps": steps,
+    }
+
+
+MONITOR_STATUS = {
+    "region": "VIC1",
+    "now": iso_utc(MONITOR_NOW),
+    "live_start": "2026-09-30T14:00:00Z",
+    "worker": {
+        "last_tick": _monitor_tick("2026-12-22T03:05:00Z", True),
+        "ticks_24h": 288,
+        "failed_ticks_24h": 1,
+        "steps": [
+            {
+                "name": "cycle",
+                "last_at": "2026-12-22T03:05:00Z",
+                "last_ok": True,
+                "last_error": None,
+                "last_ok_at": "2026-12-22T03:05:00Z",
+                "runs_24h": 288,
+                "failures_24h": 1,
+            },
+        ],
+    },
+    "feeds": {
+        "market_last": "2026-12-22T03:05:00Z",
+        "generation_last": "2026-12-22T03:05:00Z",
+        "official_last": "2026-12-21T14:00:00Z",
+        "gfs_last_run": "2026-12-21T18:00:00Z",
+        "gfs_available_at": "2026-12-22T00:41:00Z",
+        "era5_last": None,
+    },
+    "cycles": {
+        "published": 3900,
+        "backfill": 3896,
+        "live": 4,
+        "first_issue": "2026-09-30T14:00:00Z",
+        "last_issue": "2026-12-22T03:00:00Z",
+        "last_finished_at": "2026-12-22T03:05:41Z",
+        "next_issue": "2026-12-22T03:30:00Z",
+        "events": 52,
+        "open_events": 1,
+        "open_events_at": "2026-12-22T03:00:00Z",
+    },
+    "retrains": {
+        "stored": [
+            {
+                "label": "2026-08-01",
+                "models": [
+                    {"model_name": "lgbm_C", "run_id": 111, "status": "success"},
+                    {"model_name": "qr_lgbm_C", "run_id": 112, "status": "success"},
+                ],
+            },
+            {
+                "label": "2026-11-01",
+                "models": [
+                    {"model_name": "lgbm_C", "run_id": 115, "status": "success"},
+                    {"model_name": "qr_lgbm_C", "run_id": 116, "status": "success"},
+                ],
+            },
+        ],
+        "serving": "2026-11-01",
+        "next_scheduled": "2027-02-01",
+        "due": None,
+    },
+}
+
+
+def _monitor_cycle(issue: str, kind: str, saved: bool) -> dict[str, Any]:
+    return {
+        "issue_time": issue,
+        "kind": kind,
+        "retrain": "2026-11-01",
+        "market_last": issue,
+        "started_at": issue,
+        "finished_at": issue,
+        "seconds": 9.2 if saved else 1.9,
+        "demand_rows": 288,
+        "state_saved": saved,
+        "v2_intervals": 6,
+        "v2_events": 0,
+        "git_sha": "abc",
+    }
+
+
 class SyntheticApi:
     """Answers every request the dashboard makes with deterministic synthetic bodies shaped
     like the M5 API's, over the real archive's published ranges. ``faults`` maps a request
@@ -271,6 +379,21 @@ class SyntheticApi:
             return self.anomalies(params)
         if path.startswith("/v1/anomalies/"):
             return self.event(int(path.rsplit("/", 1)[1]))
+        if path == "/v1/monitor/status":
+            return Reply.of(200, MONITOR_STATUS)
+        if path == "/v1/monitor/cycles":
+            cycles = [
+                _monitor_cycle("2026-12-22T02:00:00Z", "backfill", True),
+                _monitor_cycle("2026-12-22T02:30:00Z", "live", False),
+                _monitor_cycle("2026-12-22T03:00:00Z", "live", False),
+            ]
+            return Reply.of(200, {"region": "VIC1", "start": "", "end": "", "cycles": cycles})
+        if path == "/v1/monitor/ticks":
+            ticks = [
+                _monitor_tick("2026-12-21T20:00:00Z", False),
+                _monitor_tick("2026-12-22T03:05:00Z", True),
+            ]
+            return Reply.of(200, {"start": "", "end": "", "ticks": ticks})
         return Reply.of(404, {"detail": f"no route {path}"})
 
     def meta(self) -> dict[str, Any]:

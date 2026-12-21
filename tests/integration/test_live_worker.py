@@ -128,10 +128,14 @@ def test_ingest_received_refuses_while_a_worker_holds_the_database(
 ) -> None:
     from typer.testing import CliRunner
 
+    import gridcast.cli as cli_mod
     import gridcast.database.engine as engine_mod
     from gridcast.cli import app
 
     monkeypatch.setattr(engine_mod, "get_engine", lambda: db)
+    # The CLI configures logging to the stderr of the moment: here CliRunner's, closed after
+    # the call, which would break every later test's logging (structlog caches loggers).
+    monkeypatch.setattr(cli_mod, "configure_logging", lambda *a, **k: None)
     held = worker.WorkerLock(db)
     assert held.acquire()
     try:

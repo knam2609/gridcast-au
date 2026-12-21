@@ -12,12 +12,16 @@ from gridcast.dashboard import figures, text
 from gridcast.dashboard.asof import issue_time_at
 from gridcast.dashboard.pages.common import Context, chart, md, show_disclosures, table
 from gridcast.dashboard.source import ApiError, explain_request
-from gridcast.dashboard.times import iso_utc
+from gridcast.dashboard.times import iso_utc, parse_utc
 
 
 def render(ctx: Context) -> None:
     issue = issue_time_at(ctx.t, ctx.grid)
     st.markdown(f"Forecast explained: issued **{text.nem_text(issue)}**, the forecast shown at t.")
+    post = ctx.meta["splits"].get("post")
+    if post is not None and parse_utc(post[0]) <= issue:
+        st.info(text.NOTE_EXPLAIN_POST)
+        return
     request = explain_request(issue)
     try:
         explanation = ctx.archive.get(request)

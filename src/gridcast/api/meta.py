@@ -8,11 +8,12 @@ data-sources table.
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 
 from gridcast.api import models as m
 from gridcast.api.catalogue import Catalogue, RunInfo
-from gridcast.config import SERVING_PRODUCTS, SERVING_SPLITS, AppConfig
+from gridcast.config import SERVING_PRODUCTS, AppConfig
 
 API_VERSION = "1"
 
@@ -103,6 +104,25 @@ DISCLOSURES: tuple[m.Disclosure, ...] = (
     ),
 )
 
+# ``archive_not_live`` once the live cycles have published (same key: clients look it up).
+LIVE_DISCLOSURE = m.Disclosure(
+    key="archive_not_live",
+    text=(
+        "Development and holdout are a fixed archive. Issue times from the live start (the "
+        "`post` split) are published as they happen, one cycle every 30 minutes, by the frozen "
+        "recipes, and a published row is never changed; they have no scored verdict until the "
+        "judgment (see `splits`)."
+    ),
+    sources=["docs/plans/m7_plan.md"],
+)
+
+
+def disclosures(post_published: bool) -> list[m.Disclosure]:
+    if not post_published:
+        return list(DISCLOSURES)
+    return [LIVE_DISCLOSURE if d.key == LIVE_DISCLOSURE.key else d for d in DISCLOSURES]
+
+
 LICENCES: tuple[m.Licence, ...] = (
     m.Licence(
         data="Market data (demand, price, flags) and every forecast's market inputs: AEMO MMSDM "
@@ -135,11 +155,18 @@ def run_ref(run: RunInfo) -> m.RunRef:
 
 
 def build_meta(cat: Catalogue, cfg: AppConfig) -> m.Meta:
+    post = cat.get("demand_point", "post")
+    step = dt.timedelta(minutes=cfg.forecast.issue_every_minutes)
+    post_split = (
+        None
+        if post is None
+        else (post.first_issue.to_pydatetime(), post.last_issue.to_pydatetime() + step)
+    )
     products = []
     for name in SERVING_PRODUCTS:
         info = PRODUCT_INFO[name]
         splits = []
-        for split in SERVING_SPLITS:
+        for split in cat.splits:
             pub = cat.get(name, split)
             if pub is None:
                 continue
@@ -200,9 +227,10 @@ def build_meta(cat: Catalogue, cfg: AppConfig) -> m.Meta:
         splits=m.Splits(
             dev=(cat.first_issue.to_pydatetime(), cat.holdout_start.to_pydatetime()),
             holdout=(cat.holdout_start.to_pydatetime(), cat.holdout_end.to_pydatetime()),
+            post=post_split,
         ),
         products=products,
         anomalies=anomalies,
-        disclosures=list(DISCLOSURES),
+        disclosures=disclosures(post is not None),
         licences=list(LICENCES),
     )

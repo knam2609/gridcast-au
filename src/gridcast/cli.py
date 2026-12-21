@@ -478,6 +478,7 @@ def dq_received(regions: RegionsOpt = None) -> None:
 
 def _live_preflight(cfg: AppConfig) -> str:
     """The frozen recipes and a clean tree; returns the commit recorded with the fits."""
+    from gridcast.anomalies.recipe import recipe_config_hash
     from gridcast.forecasting.ml_backtest import ml_config_hash
     from gridcast.intervals.freeze import freeze_state
 
@@ -485,6 +486,8 @@ def _live_preflight(cfg: AppConfig) -> str:
     problems = list(state.problems)
     if ml_config_hash(cfg) != cfg.backtest.frozen_ml_config_hash:
         problems.append(f"ML config hash {ml_config_hash(cfg)} is not the frozen one")
+    if (v2 := recipe_config_hash(cfg, 2)) != cfg.anomalies_v2.frozen_config_hash:
+        problems.append(f"anomaly v2 config hash {v2} is not the frozen one")
     if state.sha is None:
         problems.append("not a git checkout (the fit's commit cannot be recorded)")
     elif state.dirty:

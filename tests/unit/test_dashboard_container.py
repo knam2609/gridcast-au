@@ -167,8 +167,9 @@ def test_the_smoke_check_passes_on_the_synthetic_api() -> None:
     lines: list[str] = []
     checks = smoke.run(Archive(SyntheticApi()), extra=[T_DEV], out=lines.append)
     assert all(c.ok for c in checks), lines
-    # the entry point, then 4 views at 4 moments and one --at
-    assert len(checks) == 1 + len(app.PAGES) * 5
+    # the entry point, then 4 views at 4 moments and one --at, then Monitoring
+    assert len(checks) == 1 + len(app.PAGES) * 5 + 1
+    assert checks[-1].view == text.MONITORING and checks[-1].charts == 1
     assert checks[0].view == "entry point" and checks[0].charts > 0
     assert lines[-1] == f"{len(checks)}/{len(checks)} page runs ok, 0 failed"
     assert lines[0].startswith("API /health: HTTP 200, ok")
@@ -209,9 +210,17 @@ def test_a_page_that_raises_or_draws_nothing_fails() -> None:
         exception=[SimpleNamespace(value="boom")],
         error=[],
         warning=[SimpleNamespace(value="not published")],
+        info=[],
         get=charts,
     )
     check = smoke._judge(run, text.FORECAST, T_DEV, 0.1)
     assert check.problems == ["raised: boom", "drew no chart"]
     assert check.notes == ["warning: not published"]
     assert iso_utc(check.t) == iso_utc(T_DEV)
+    # The explanation of a post issue time is a note, not a chart.
+    post = SimpleNamespace(
+        exception=[], error=[], warning=[], info=[SimpleNamespace(value=text.NOTE_EXPLAIN_POST)]
+    )
+    post.get = charts
+    check = smoke._judge(post, text.EXPLAIN, T_DEV, 0.1)
+    assert check.ok and check.notes == [f"info: {text.NOTE_EXPLAIN_POST}"]

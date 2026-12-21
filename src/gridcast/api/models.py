@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-Split = Literal["dev", "holdout"]
+Split = Literal["dev", "holdout", "post"]
 
 
 class ErrorBody(BaseModel):
@@ -254,7 +254,10 @@ class AnomalySummary(BaseModel):
 
 
 class AnomalyEvent(AnomalySummary):
-    evidence: dict[str, Any]
+    evidence: dict[str, Any] = Field(
+        description="M4's evidence (dev, holdout); empty for post (live) events, whose "
+        "evidence is computed once at the judgment"
+    )
 
 
 class AnomalyPage(BaseModel):
@@ -324,7 +327,9 @@ class PublishedSplit(BaseModel):
     issue_times: int
     rows: int
     missing_pairs: int
-    publication_id: int
+    publication_id: int | None = Field(
+        description="The publications row (dev, holdout); None for post, published by cycles"
+    )
     published_at: dt.datetime | None
     metrics: MetricSet | None
 
@@ -363,6 +368,11 @@ class Licence(BaseModel):
 class Splits(BaseModel):
     dev: tuple[dt.datetime, dt.datetime] = Field(description="Issue times [first, holdout start)")
     holdout: tuple[dt.datetime, dt.datetime] = Field(description="Issue times [start, end)")
+    post: tuple[dt.datetime, dt.datetime] | None = Field(
+        default=None,
+        description="Issue times [live start, last published + 30 min), growing as the live "
+        "cycles publish; None before the first",
+    )
 
 
 class Meta(BaseModel):
@@ -377,3 +387,128 @@ class Meta(BaseModel):
     anomalies: list[AnomalyRun]
     disclosures: list[Disclosure]
     licences: list[Licence]
+
+
+# --------------------------------------------------------------------------- monitoring (M7)
+
+
+class TickStep(BaseModel):
+    name: str
+    ok: bool
+    seconds: float
+    error: str | None = Field(description="The exception, when the step failed")
+    detail: dict[str, Any] = Field(description="What the step did (rows stored, runs read, …)")
+
+
+class Tick(BaseModel):
+    tick_id: int
+    mode: Literal["feeds", "full"]
+    git_sha: str | None
+    started_at: dt.datetime
+    seconds: float
+    ok: bool = Field(description="Every step succeeded")
+    steps: list[TickStep]
+
+
+class StepStatus(BaseModel):
+    name: str
+    last_at: dt.datetime = Field(description="Start of the latest tick that ran the step")
+    last_ok: bool
+    last_error: str | None
+    last_ok_at: dt.datetime | None = Field(
+        description="Start of the latest tick in which it succeeded (within 7 days)"
+    )
+    runs_24h: int
+    failures_24h: int
+
+
+class WorkerStatus(BaseModel):
+    last_tick: Tick | None
+    ticks_24h: int
+    failed_ticks_24h: int
+    steps: list[StepStatus] = Field(description="Every step run within 7 days, by name")
+
+
+class FeedStatus(BaseModel):
+    market_last: dt.datetime | None = Field(description="Newest dispatch interval end stored")
+    generation_last: dt.datetime | None = Field(description="Newest generation interval end")
+    official_last: dt.datetime | None = Field(
+        description="Newest interval end of the official (next-day public) market layer"
+    )
+    gfs_last_run: dt.datetime | None = Field(description="Newest GFS run initialisation stored")
+    gfs_available_at: dt.datetime | None = Field(description="When that run became usable")
+    era5_last: dt.datetime | None = Field(
+        description="Newest ERA5 hour stored at every weather site (the least of the sites')"
+    )
+
+
+class CycleStatus(BaseModel):
+    published: int
+    backfill: int
+    live: int
+    first_issue: dt.datetime | None
+    last_issue: dt.datetime | None
+    last_finished_at: dt.datetime | None
+    next_issue: dt.datetime = Field(description="The next issue time to publish")
+    events: int = Field(description="Post anomaly events published (closed)")
+    open_events: int | None = Field(
+        description="Events still open at the end of the v2 run that published the newest "
+        "cycle (published once they close)"
+    )
+    open_events_at: dt.datetime | None = Field(description="The end of that v2 run")
+
+
+class RetrainModel(BaseModel):
+    model_name: str
+    run_id: int
+    status: str
+
+
+class Retrain(BaseModel):
+    label: str = Field(description="The retrain's NEM date")
+    models: list[RetrainModel]
+
+
+class RetrainStatus(BaseModel):
+    stored: list[Retrain] = Field(description="The live retrains stored, oldest first")
+    serving: str | None = Field(description="The newest retrain with both models successful")
+    next_scheduled: str = Field(description="The next scheduled retrain after now")
+    due: str | None = Field(description="A scheduled retrain whose date has come, not stored")
+
+
+class MonitorStatus(BaseModel):
+    region: str
+    now: dt.datetime
+    live_start: dt.datetime
+    worker: WorkerStatus
+    feeds: FeedStatus
+    cycles: CycleStatus
+    retrains: RetrainStatus
+
+
+class CycleRecord(BaseModel):
+    issue_time: dt.datetime
+    kind: Literal["backfill", "live"]
+    retrain: str = Field(description="The live retrain that served it")
+    market_last: dt.datetime = Field(description="The newest stored interval the cycle read")
+    started_at: dt.datetime
+    finished_at: dt.datetime
+    seconds: float
+    demand_rows: int = Field(description="LightGBM C rows published (≤ 288)")
+    state_saved: bool
+    v2_intervals: int
+    v2_events: int
+    git_sha: str
+
+
+class Cycles(BaseModel):
+    region: str
+    start: dt.datetime
+    end: dt.datetime
+    cycles: list[CycleRecord] = Field(description="Issue times in [start, end), oldest first")
+
+
+class Ticks(BaseModel):
+    start: dt.datetime
+    end: dt.datetime
+    ticks: list[Tick] = Field(description="Ticks started in [start, end), oldest first")

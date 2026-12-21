@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime as dt
 import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
@@ -33,10 +34,19 @@ from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError
 
 from gridcast.api import models as m
+from gridcast.api import monitor as mon
 from gridcast.api import queries as q
 from gridcast.api import runtime as rt
 from gridcast.api.build import BuildInfo, build_info
-from gridcast.api.catalogue import Catalogue, Published, latest_attempts, load_catalogue
+from gridcast.api.catalogue import (
+    LIVE_TTL_SECONDS,
+    POST,
+    Catalogue,
+    Published,
+    latest_attempts,
+    load_catalogue,
+    load_live,
+)
 from gridcast.api.catalogue import read_only_engine as make_engine
 from gridcast.api.inputs import (
     MAX_ID,
@@ -118,11 +128,18 @@ def description(cfg: AppConfig) -> str:
         "Read-only archive of GridCast-AU's scored outputs for Victoria (VIC1): LightGBM C "
         "demand forecasts with CQR prediction intervals, the M1 price baselines, actuals and "
         f"anomaly events (recipe v2), for issue times {cfg.serving.first_issue:%-d %b %Y} → "
-        f"{last_day:%-d %b %Y} (NEM time). Timestamps are ISO 8601 in UTC; inputs need an "
+        f"{last_day:%-d %b %Y} (NEM time), then the live (`post`) split from "
+        f"{cfg.live.start:%-d %b %Y} as its 30-minute cycles publish (recompute and explain "
+        "serve dev and holdout only). Timestamps are ISO 8601 in UTC; inputs need an "
         "explicit offset (`Z`, or `%2B10:00` in a query string). See `/v1/meta` for "
         "provenance, scored metrics, disclosures and licences."
     )
 
+
+CYCLES_START = "Issue times from (default: end − 24 h)"
+CYCLES_END = "Issue times before (default: now); at most 7 days after start"
+TICKS_START = "Ticks started from (default: end − 24 h)"
+TICKS_END = "Ticks started before (default: now); at most 2 days after start"
 
 RegionQ = Annotated[str, Query(description="NEM region; only VIC1 is published")]
 LeadQ = Annotated[int | None, Query(ge=1, description="One lead, 1…288 (default: every lead)")]
@@ -138,6 +155,7 @@ class ApiState:
         self.cfg = cfg
         self._engine = engine
         self._catalogue: Catalogue | None = None
+        self._live_tried: float | None = None  # time.monotonic() of the last live re-read
         self._build: BuildInfo | None = None
         self._lock = threading.RLock()  # catalogue() takes it, then engine does
         self.models = models if models is not None else rt.ModelRuntime(cfg, lambda: self.engine)
@@ -157,6 +175,9 @@ class ApiState:
         return self._build
 
     def catalogue(self) -> Catalogue:
+        """Loaded once; its live part (the post split, the actuals window) re-read when last
+        tried more than ``LIVE_TTL_SECONDS`` ago. A failed re-read keeps the catalogue as it
+        was (logged) and is tried again after the same interval."""
         if self._catalogue is None:
             with self._lock:
                 if self._catalogue is None:
@@ -164,7 +185,22 @@ class ApiState:
                         self._catalogue = load_catalogue(self.engine, self.cfg)
                     except OperationalError as exc:
                         raise Unavailable("database unavailable") from exc
+                    self._live_tried = time.monotonic()
+        if self._stale():
+            with self._lock:
+                if self._stale():
+                    self._live_tried = time.monotonic()
+                    try:
+                        live = load_live(self.engine, self.cfg)
+                    except OperationalError as exc:
+                        log.warning("api.live_refresh_failed", error=type(exc).__name__)
+                    else:
+                        self._catalogue = self._catalogue.with_live(live)
         return self._catalogue
+
+    def _stale(self) -> bool:
+        at = self._live_tried
+        return at is None or time.monotonic() - at > LIVE_TTL_SECONDS
 
 
 def _state(request: Request) -> ApiState:
@@ -174,6 +210,8 @@ def _state(request: Request) -> ApiState:
 
 def _need(cat: Catalogue, product: str, split: str) -> Published:
     pub = cat.get(product, split)
+    if pub is None and split == POST:
+        raise NotPublished(f"nothing is published for the {POST} split yet (live cycles)")
     if pub is None:
         raise Unavailable(f"{product}/{split} is not published")
     return pub
@@ -196,7 +234,7 @@ def _bounds_fields(b: tuple[float, ...] | None) -> dict[str, float | None]:
 
 
 def _anomaly_runs(cat: Catalogue) -> list[int]:
-    if cat.anomaly_problems or set(cat.anomaly_runs) != set(SERVING_SPLITS):
+    if cat.anomaly_problems or not set(SERVING_SPLITS) <= set(cat.anomaly_runs):
         raise Unavailable("anomaly runs unavailable: " + "; ".join(cat.anomaly_problems))
     return cat.anomaly_run_ids
 
@@ -223,7 +261,7 @@ def _demand_point(cat: Catalogue, t: pd.Timestamp) -> tuple[str, Published]:
     split = cat.split_of(t)
     pub = _need(cat, "demand_point", split)
     if not pub.covers(t):
-        pubs = [p for s in SERVING_SPLITS if (p := cat.get("demand_point", s))]
+        pubs = [p for s in cat.splits if (p := cat.get("demand_point", s))]
         raise NotPublished(
             f"no demand forecast issued at {t.isoformat()}; published: {_range_text(pubs)}"
         )
@@ -366,8 +404,9 @@ def create_app(
         tags=["service"],
     )
     def health(request: Request, response: Response) -> m.Health:
-        """Database, publications (the latest attempt of each succeeded), anomaly runs, and
-        what recompute and explain need: the feature context and every model file."""
+        """Database, publications (the latest attempt of each succeeded), anomaly runs, the
+        live (post) runs, and what recompute and explain need: the feature context and every
+        model file."""
         st = _state(request)
         checks: dict[str, m.HealthCheck] = {}
         cat: Catalogue | None = None
@@ -388,7 +427,19 @@ def create_app(
             )
             problems = cat.anomaly_problems
             checks["anomaly_runs"] = m.HealthCheck(
-                ok=not problems, detail="; ".join(problems) or "recipe v2, dev and holdout"
+                ok=not problems,
+                detail="; ".join(problems) or "recipe v2: " + ", ".join(sorted(cat.anomaly_runs)),
+            )
+            post = cat.get("demand_point", POST)
+            checks["post"] = m.HealthCheck(
+                ok=not cat.live_problems,
+                detail="; ".join(cat.live_problems)
+                or (
+                    "no live cycle published yet"
+                    if post is None
+                    else f"{post.issue_times} cycles, issue times "
+                    f"{post.first_issue.isoformat()} → {post.last_issue.isoformat()}"
+                ),
             )
         except (OperationalError, Unavailable) as exc:
             checks["database"] = m.HealthCheck(
@@ -527,6 +578,11 @@ def create_app(
         cat = st.catalogue()
         _check_region(cat, region)
         split, pub = _demand_point(cat, t)
+        if split == POST:
+            raise NotPublished(
+                f"recompute and explain are not available for the {POST} split (live "
+                "forecasts, issued by the live retrains); they serve dev and holdout issue times"
+            )
         batch = _check_fits_batch(cat, st.cfg, split, pub)
         stored = q.points(st.engine, pub.run_id, t)
         return st, t, split, pub, batch, stored, st.models.require()
@@ -684,7 +740,7 @@ def create_app(
         pers = _need(cat, "price_persistence", split)
         prof = _need(cat, "price_median_profile", split)
         if not (pers.covers(t) and prof.covers(t)):
-            pubs = [p for s in SERVING_SPLITS if (p := cat.get("price_persistence", s))]
+            pubs = [p for s in cat.splits if (p := cat.get("price_persistence", s))]
             raise NotPublished(
                 f"no price baseline issued at {t.isoformat()}; published: {_range_text(pubs)}"
             )
@@ -812,5 +868,61 @@ def create_app(
         if row is None:
             raise NotPublished(f"no served anomaly event {event_id} (recipe v2 only)")
         return m.AnomalyEvent(**_summary(row), evidence=dict(row.evidence))
+
+    # ------------------------------------------------------------------ monitoring (M7)
+
+    def _window(
+        start: str | None, end: str | None, max_span: pd.Timedelta
+    ) -> tuple[pd.Timestamp, pd.Timestamp]:
+        hi = mon.now() if end is None else parse_instant("end", end)
+        lo = hi - mon.DEFAULT_SPAN if start is None else parse_instant("start", start)
+        check_range(lo, hi, max_span)
+        return lo, hi
+
+    @app.get(
+        "/v1/monitor/status",
+        response_model=m.MonitorStatus,
+        responses=ERRORS,
+        tags=["monitoring"],
+    )
+    def monitor_status(request: Request, region: RegionQ = "VIC1") -> m.MonitorStatus:
+        """The live worker now: its latest tick and each step's record, the feeds' newest
+        rows, the published cycles and the live retrains (alarms come in step 5)."""
+        st = _state(request)
+        cat = st.catalogue()
+        _check_region(cat, region)
+        return mon.status(st.engine, st.cfg, cat.region, mon.now())
+
+    @app.get("/v1/monitor/cycles", response_model=m.Cycles, responses=ERRORS, tags=["monitoring"])
+    def monitor_cycles(
+        request: Request,
+        start: Annotated[str | None, Query(description=CYCLES_START)] = None,
+        end: Annotated[str | None, Query(description=CYCLES_END)] = None,
+        region: RegionQ = "VIC1",
+    ) -> m.Cycles:
+        """The published cycles of the issue times in [start, end): what each read, served,
+        took and published."""
+        lo, hi = _window(start, end, mon.CYCLES_MAX_SPAN)
+        st = _state(request)
+        cat = st.catalogue()
+        _check_region(cat, region)
+        return m.Cycles(
+            region=cat.region,
+            start=lo.to_pydatetime(),
+            end=hi.to_pydatetime(),
+            cycles=mon.cycles(st.engine, cat.region, lo, hi),
+        )
+
+    @app.get("/v1/monitor/ticks", response_model=m.Ticks, responses=ERRORS, tags=["monitoring"])
+    def monitor_ticks(
+        request: Request,
+        start: Annotated[str | None, Query(description=TICKS_START)] = None,
+        end: Annotated[str | None, Query(description=TICKS_END)] = None,
+    ) -> m.Ticks:
+        """The worker's ticks started in [start, end), each with its steps' outcomes."""
+        lo, hi = _window(start, end, mon.TICKS_MAX_SPAN)
+        st = _state(request)
+        found = mon.ticks(st.engine, lo, hi)
+        return m.Ticks(start=lo.to_pydatetime(), end=hi.to_pydatetime(), ticks=found)
 
     return app
