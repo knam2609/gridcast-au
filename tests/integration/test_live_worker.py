@@ -121,3 +121,22 @@ def test_one_worker_per_database(db: Engine) -> None:
         a.release()
     assert b.acquire()
     b.release()
+
+
+def test_ingest_received_refuses_while_a_worker_holds_the_database(
+    db: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    import gridcast.database.engine as engine_mod
+    from gridcast.cli import app
+
+    monkeypatch.setattr(engine_mod, "get_engine", lambda: db)
+    held = worker.WorkerLock(db)
+    assert held.acquire()
+    try:
+        result = CliRunner().invoke(app, ["ingest-received", "--skip-weather"])
+    finally:
+        held.release()
+    assert result.exit_code == 1
+    assert "a live worker holds this database" in result.output

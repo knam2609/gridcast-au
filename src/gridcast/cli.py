@@ -354,26 +354,35 @@ def ingest_received(
     from gridcast.database.engine import get_engine
     from gridcast.ingestion.nemweb import NemwebClient
     from gridcast.ingestion.open_meteo import OpenMeteoClient
-    from gridcast.live import dispatch, weather
+    from gridcast.live import dispatch, weather, worker
 
     cfg = load_config()
     engine = get_engine()
     region_ids = _regions(regions)
-    rows: list[list[object]] = []
-    with NemwebClient(cfg.sources.mmsdm, cfg.data_path(cfg.paths.raw_dir)) as nemweb:
-        for b in dispatch.ingest_archive_gaps(engine, cfg, region_ids, nemweb):
-            rows.append([b.source, b.dataset, f"{b.period_month:%Y-%m}", b.inserted])
-        for b in dispatch.ingest_current(engine, cfg, region_ids, nemweb):
-            rows.append([b.source, b.dataset, f"{b.period_month:%Y-%m}", b.inserted])
-    if not skip_weather:
-        now = pd.Timestamp.now(tz="UTC")
-        with OpenMeteoClient(cfg.weather.open_meteo, cfg.data_path(cfg.paths.raw_dir)) as om:
-            for w in weather.backfill_gfs(engine, cfg, om, now=now):
-                runs = f"{min(w.runs):%Y-%m-%d %HZ} → {max(w.runs):%Y-%m-%d %HZ}"
-                rows.append([w.source, f"{w.dataset} ({runs})", "", w.inserted])
-            era5 = weather.ingest_era5(engine, cfg, om, today=dt.datetime.now(dt.UTC).date())
-            if era5 is not None:
-                rows.append([era5.source, era5.dataset, "", era5.inserted])
+    lock = worker.WorkerLock(engine)
+    if not lock.acquire():
+        typer.echo(
+            "REFUSED: a live worker holds this database; its feeds store these rows", err=True
+        )
+        raise typer.Exit(code=1)
+    try:
+        rows: list[list[object]] = []
+        with NemwebClient(cfg.sources.mmsdm, cfg.data_path(cfg.paths.raw_dir)) as nemweb:
+            for b in dispatch.ingest_archive_gaps(engine, cfg, region_ids, nemweb):
+                rows.append([b.source, b.dataset, f"{b.period_month:%Y-%m}", b.inserted])
+            for b in dispatch.ingest_current(engine, cfg, region_ids, nemweb):
+                rows.append([b.source, b.dataset, f"{b.period_month:%Y-%m}", b.inserted])
+        if not skip_weather:
+            now = pd.Timestamp.now(tz="UTC")
+            with OpenMeteoClient(cfg.weather.open_meteo, cfg.data_path(cfg.paths.raw_dir)) as om:
+                for w in weather.backfill_gfs(engine, cfg, om, now=now):
+                    runs = f"{min(w.runs):%Y-%m-%d %HZ} → {max(w.runs):%Y-%m-%d %HZ}"
+                    rows.append([w.source, f"{w.dataset} ({runs})", "", w.inserted])
+                era5 = weather.ingest_era5(engine, cfg, om, today=dt.datetime.now(dt.UTC).date())
+                if era5 is not None:
+                    rows.append([era5.source, era5.dataset, "", era5.inserted])
+    finally:
+        lock.release()
     if not rows:
         typer.echo("nothing new to store")
         return
