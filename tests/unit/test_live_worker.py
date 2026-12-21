@@ -171,6 +171,31 @@ def test_the_loop_ticks_on_the_grid_until_stopped(
     assert stopped == 0
 
 
-def test_only_the_feeds_are_built() -> None:
-    with pytest.raises(NotImplementedError, match="step 4c"):
-        worker.run_tick(None, "full")  # type: ignore[arg-type]
+class _Cycle:
+    def __init__(self, fail: bool = False) -> None:
+        self.fail, self.calls = fail, 0
+
+    def run(self) -> dict[str, object]:
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("the backfill is not complete")
+        return {"due": 1}
+
+
+def test_mode_full_runs_the_cycle_after_the_feeds(calls: _Calls) -> None:
+    clock = _Clock("2026-12-21 10:00:20")
+    feeds = worker.Feeds(None, CFG, ["VIC1"], None, None, clock=clock)  # type: ignore[arg-type]
+    cycle = _Cycle()
+    tick = worker.run_tick(feeds, "full", clock, [cycle])
+    assert tick.steps[-1].name == "cycle" and tick.steps[-1].ok
+    assert tick.steps[-1].detail == {"due": 1}
+    assert "dispatch_current" in [s.name for s in tick.steps[:-1]]  # the feeds ran first
+    # A failing cycle is recorded as a failed step; the feeds still ran.
+    failing = worker.run_tick(feeds, "full", clock, [_Cycle(fail=True)])
+    assert not failing.ok and failing.steps[-1].name == "cycle"
+    assert "not complete" in (failing.steps[-1].error or "")
+    assert all(s.ok for s in failing.steps[:-1])
+    # The feeds mode never runs a cycle; mode full needs one.
+    assert all(s.name != "cycle" for s in worker.run_tick(feeds, "feeds", clock, [cycle]).steps)
+    with pytest.raises(ValueError, match="needs a cycle"):
+        worker.run_tick(feeds, "full", clock)

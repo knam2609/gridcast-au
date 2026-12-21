@@ -585,7 +585,9 @@ def live_retrain(
 
 @app.command("live-worker")
 def live_worker(
-    mode: Annotated[str, typer.Option(help="feeds: the feeds only (until go-live)")] = "feeds",
+    mode: Annotated[
+        str, typer.Option(help="feeds: the feeds only (until go-live); full: feeds and cycles")
+    ] = "feeds",
     once: Annotated[bool, typer.Option("--once", help="Run one tick, then exit")] = False,
     allow_dirty: Annotated[
         bool, typer.Option("--allow-dirty", help="Trials only: run from a dirty tree")
@@ -605,8 +607,8 @@ def live_worker(
     from gridcast.intervals.freeze import freeze_state
     from gridcast.live import worker
 
-    if mode != "feeds":
-        typer.echo("REFUSED: only --mode feeds is built (the cycles come in step 4c)", err=True)
+    if mode not in ("feeds", "full"):
+        typer.echo("REFUSED: --mode is feeds or full", err=True)
         raise typer.Exit(code=1)
     cfg = load_config()
     state = freeze_state(cfg)
@@ -641,18 +643,64 @@ def live_worker(
             OpenMeteoClient(cfg.weather.open_meteo, cfg.data_path(cfg.paths.raw_dir)) as om,
         ):
             feeds = worker.Feeds(engine, cfg, _regions(regions), nemweb, om)
+            cycles = []
+            if mode == "full":
+                from gridcast.live.publisher import Publisher
+
+                cycles = [Publisher(engine, cfg, r, sha) for r in _regions(regions)]
             typer.echo(f"live worker: mode {mode}, commit {sha}")
             worker.run_worker(
                 engine,
                 cfg,
                 feeds,
-                "feeds",
+                "full" if mode == "full" else "feeds",
                 sha,
                 max_ticks=1 if once else None,
                 stop=lambda: bool(stopping),
+                cycles=cycles,
             )
     finally:
         lock.release()
+
+
+@app.command("live-backfill")
+def live_backfill(
+    region: Annotated[str, typer.Option(help="Region")] = "VIC1",
+    until: Annotated[
+        str | None, typer.Option(help="Last issue time, UTC (a trial); default the newest")
+    ] = None,
+) -> None:
+    """M7: publish the post split from live.start to the newest stored interval, once.
+
+    Run at go-live from the go-live commit (m7_plan.md §4, step 6). Refused once complete;
+    resumed if interrupted (the CQR states caught up against the published rows first).
+    """
+    import pandas as pd
+
+    from gridcast.database.engine import get_engine
+    from gridcast.live.backfill import run_backfill
+    from gridcast.live.cycle import CycleRefused
+
+    cfg = load_config()
+    sha = _live_preflight(cfg)
+    end = pd.Timestamp(until, tz="UTC") if until else None
+    try:
+        out = run_backfill(get_engine(), cfg, region, sha, until=end)
+    except CycleRefused as exc:
+        typer.echo(f"REFUSED: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if out.sample is not None:
+        typer.echo(
+            f"sample check: PASS ({len(out.sample['issue_times'])} issue times, "
+            f"{out.sample['values']:,} values, none differ)"
+        )
+    typer.echo(
+        f"published {out.published} issue times ({out.first} to {out.last}; caught up "
+        f"{out.caught_up}); retrains {', '.join(out.retrains)}; post runs "
+        + ", ".join(f"{k} {v}" for k, v in out.runs.items())
+        + "; seconds "
+        + ", ".join(f"{k} {v:.0f}" for k, v in out.seconds.items())
+    )
 
 
 @app.command("live-cycle-check")

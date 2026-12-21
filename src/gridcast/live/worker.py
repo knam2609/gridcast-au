@@ -22,7 +22,7 @@ import json
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 import pandas as pd
 from sqlalchemy import Connection, Engine, text
@@ -259,11 +259,24 @@ class WorkerLock:
             self.conn = None
 
 
-def run_tick(feeds: Feeds, mode: Mode, clock: Clock = _now) -> Tick:
-    if mode != "feeds":
-        raise NotImplementedError("the cycles are built in step 4c; run the feeds only")
+class CycleStep(Protocol):
+    def run(self) -> dict[str, Any]: ...
+
+
+def run_tick(
+    feeds: Feeds, mode: Mode, clock: Clock = _now, cycles: Sequence[CycleStep] = ()
+) -> Tick:
+    """The feed steps, then (mode ``full``) each region's cycle step, after the feeds so a
+    cycle reads the newest rows."""
+    if mode == "full" and not cycles:
+        raise ValueError("mode full needs a cycle step")
     started = clock()
     steps = feeds.run()
+    if mode == "full":
+        steps += [
+            run_step("cycle" if len(cycles) == 1 else f"cycle_{k}", c.run)
+            for k, c in enumerate(cycles)
+        ]
     return Tick(mode, started, clock(), tuple(steps))
 
 
@@ -278,13 +291,14 @@ def run_worker(
     clock: Clock = _now,
     sleep: Callable[[float], None] = time.sleep,
     stop: Callable[[], bool] = lambda: False,
+    cycles: Sequence[CycleStep] = (),
 ) -> int:
     """Tick until ``stop()`` (checked every second while waiting) or ``max_ticks``; returns
     the number of ticks run. A tick that cannot be recorded (the database is down) is
     logged, and the loop goes on."""
     ticks = 0
     while not stop():
-        tick = run_tick(feeds, mode, clock)
+        tick = run_tick(feeds, mode, clock, cycles)
         ticks += 1
         try:
             tick_id: int | None = record_tick(engine, tick, sha)
