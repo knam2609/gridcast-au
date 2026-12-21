@@ -2,9 +2,17 @@
 
 Read this, then [`m7_plan.md`](m7_plan.md). For the M6 history, see [`m6_handoff.md`](m6_handoff.md) and [`m6_plan.md`](m6_plan.md).
 
+> **Update, 2026-12-21 (step 4's question round; local, not pushed):**
+> - **The user chose every recommendation** (plan §1, "Decided in step 4"):
+>   - **feeds first:** in step 4 the launchd worker starts with the feeds only (dispatch, GFS by the live rule, ERA5) and publishes nothing; GFS runs usable under 8 h before its first metadata read stay the backfill's. At go-live, `gridcast live-backfill` runs once from the go-live commit, then the cycles start and open L;
+>   - **v2 once over the backfill,** with a test that it equals runs at a sample of backfilled issue times;
+>   - **live events published when closed** (append-only); each cycle stores its interval scores, p-values and tiers.
+> - **A default, not asked:** retrains run as a child process of the worker, which keeps serving meanwhile.
+> - **Next: build step 4,** tested on a copy of the database; the user installs the feeds agent (`make live-install`) when it is ready.
+
 > **Update, 2026-12-20 (step 3 done: the 2026-11-01 retrain is stored; local, not pushed):**
 > - `gridcast live-retrain 2026-11-01` stored C and QR as `model_runs` 115 and 116 in the live model batch, both `success`; ERA5 covered the cutoff; check `qr_point_refit` passed at the 48 issue times of 1 Nov 2026. 77 min on the host (C 19 min, QR 58 min), peak 4.64 GB. Nothing was scored. Details in plan §4, step 3.
-> - **Next: step 4** (the live engine and the backfill), starting with its question round. Open for it: v2 run once over the backfilled period instead of at every issue time (plan §5).
+> - Then: step 4, starting with its question round (above).
 
 > **Update, 2026-12-20 (step 3: O2 passed; local, not pushed):**
 > - **Built:** `src/gridcast/live/cqr.py` (the incremental CQR driver, 3a), `live/continuation.py` (C and QR at a retrain, the 2026-08-01 refit's checks, scheduled retrains, the live model batch, 3b), `live/streams.py` (the CQR replay and v2's continuous run with their checks, 3c); commands `gridcast live-continuity`, `live-continuity-streams`, `live-retrain DAY`.
