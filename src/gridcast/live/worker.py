@@ -11,6 +11,9 @@ go-live it runs the **feeds** only and publishes nothing (step 4's question roun
   rule fetched again ``refetch_after_hours`` later, into the fetch log;
 * **ERA5:** the new complete hours, every ``era5_every_minutes``.
 
+In mode ``full`` the cycles and the retrains follow. The alarms come last in every tick
+(step 5, :mod:`gridcast.live.monitor`).
+
 Each step is isolated: a failure is recorded in the tick, and the other steps still run. Each
 tick is recorded in ``live_ticks`` (insert-only), the worker's heartbeat. One worker runs at a
 time: the loop holds a Postgres advisory lock for its lifetime.
@@ -22,6 +25,7 @@ import json
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Literal, Protocol
 
 import pandas as pd
@@ -267,11 +271,23 @@ class CycleStep(Protocol):
     def run(self) -> dict[str, Any]: ...
 
 
+class MonitorStep(Protocol):
+    """The last step of a tick (step 5): the alarms, given how the tick's other steps went."""
+
+    name: str
+
+    def run(self, mode: Mode, steps: Sequence[StepOutcome]) -> dict[str, Any]: ...
+
+
 def run_tick(
-    feeds: Feeds, mode: Mode, clock: Clock = _now, cycles: Sequence[CycleStep] = ()
+    feeds: Feeds,
+    mode: Mode,
+    clock: Clock = _now,
+    cycles: Sequence[CycleStep] = (),
+    monitors: Sequence[MonitorStep] = (),
 ) -> Tick:
     """The feed steps, then (mode ``full``) the cycle steps in order (each region's cycles,
-    then its retrains), after the feeds so a cycle reads the newest rows."""
+    then its retrains), after the feeds so a cycle reads the newest rows; then the monitors."""
     if mode == "full" and not cycles:
         raise ValueError("mode full needs a cycle step")
     started = clock()
@@ -281,6 +297,8 @@ def run_tick(
         if len(set(names)) != len(names):
             raise ValueError(f"cycle steps need distinct names, not {names}")
         steps += [run_step(c.name, c.run) for c in cycles]
+    done = tuple(steps)
+    steps += [run_step(m.name, partial(m.run, mode, done)) for m in monitors]
     return Tick(mode, started, clock(), tuple(steps))
 
 
@@ -296,13 +314,14 @@ def run_worker(
     sleep: Callable[[float], None] = time.sleep,
     stop: Callable[[], bool] = lambda: False,
     cycles: Sequence[CycleStep] = (),
+    monitors: Sequence[MonitorStep] = (),
 ) -> int:
     """Tick until ``stop()`` (checked every second while waiting) or ``max_ticks``; returns
     the number of ticks run. A tick that cannot be recorded (the database is down) is
     logged, and the loop goes on."""
     ticks = 0
     while not stop():
-        tick = run_tick(feeds, mode, clock, cycles)
+        tick = run_tick(feeds, mode, clock, cycles, monitors)
         ticks += 1
         try:
             tick_id: int | None = record_tick(engine, tick, sha)

@@ -618,6 +618,7 @@ def live_worker(
     from gridcast.ingestion.open_meteo import OpenMeteoClient
     from gridcast.intervals.freeze import freeze_state
     from gridcast.live import worker
+    from gridcast.live.monitor import Monitor
 
     if mode not in ("feeds", "full"):
         typer.echo("REFUSED: --mode is feeds or full", err=True)
@@ -655,15 +656,16 @@ def live_worker(
             OpenMeteoClient(cfg.weather.open_meteo, cfg.data_path(cfg.paths.raw_dir)) as om,
         ):
             feeds = worker.Feeds(engine, cfg, _regions(regions), nemweb, om)
+            rs = _regions(regions)
+            suffix = {r: (f"_{r}" if len(rs) > 1 else "") for r in rs}
             cycles: list[worker.CycleStep] = []
             if mode == "full":
                 from gridcast.live.publisher import Publisher
                 from gridcast.live.retrains import Retrainer
 
-                rs = _regions(regions)
-                suffix = {r: (f"_{r}" if len(rs) > 1 else "") for r in rs}
                 cycles = [Publisher(engine, cfg, r, sha, f"cycle{suffix[r]}") for r in rs]
                 cycles += [Retrainer(engine, cfg, r, name=f"retrain{suffix[r]}") for r in rs]
+            monitors = [Monitor(engine, cfg, r, sha, name=f"monitor{suffix[r]}") for r in rs]
             typer.echo(f"live worker: mode {mode}, commit {sha}")
             worker.run_worker(
                 engine,
@@ -674,6 +676,7 @@ def live_worker(
                 max_ticks=1 if once else None,
                 stop=lambda: bool(stopping),
                 cycles=cycles,
+                monitors=monitors,
             )
     finally:
         lock.release()

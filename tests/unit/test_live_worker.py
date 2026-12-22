@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import pandas as pd
@@ -201,3 +202,27 @@ def test_mode_full_runs_the_cycle_after_the_feeds(calls: _Calls) -> None:
     assert all(s.name != "cycle" for s in worker.run_tick(feeds, "feeds", clock, [cycle]).steps)
     with pytest.raises(ValueError, match="needs a cycle"):
         worker.run_tick(feeds, "full", clock)
+
+
+class _Monitor:
+    name = "monitor"
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[str, dict[str, bool]]] = []
+
+    def run(self, mode: worker.Mode, steps: Sequence[worker.StepOutcome]) -> dict[str, Any]:
+        self.seen.append((mode, {s.name: s.ok for s in steps}))
+        return {"open": []}
+
+
+def test_the_monitor_runs_last_and_sees_how_the_other_steps_went(calls: _Calls) -> None:
+    clock = _Clock("2026-12-21 10:00:20")
+    feeds = worker.Feeds(None, CFG, ["VIC1"], None, None, clock=clock)  # type: ignore[arg-type]
+    monitor = _Monitor()
+    tick = worker.run_tick(feeds, "full", clock, [_Cycle(fail=True)], [monitor])
+    assert tick.steps[-1].name == "monitor" and tick.steps[-1].detail == {"open": []}
+    mode, steps = monitor.seen[0]
+    assert mode == "full" and steps["cycle"] is False and steps["dispatch_current"] is True
+    assert "monitor" not in steps
+    worker.run_tick(feeds, "feeds", clock, monitors=[monitor])  # the feeds are watched too
+    assert monitor.seen[1][0] == "feeds" and "cycle" not in monitor.seen[1][1]

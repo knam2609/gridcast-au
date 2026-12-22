@@ -56,6 +56,7 @@ _PAIRS = """
     WHERE f.run_id = ANY(:runs) AND f.region_id = :region AND m.total_demand_mw IS NOT NULL
       AND f.issue_time >= :issued AND f.issue_time < :hi
       AND f.target_end > :lo AND f.target_end <= :hi
+      AND m.interval_end > :lo AND m.interval_end <= :hi
 """
 ACCURACY_SQL = f"""
     SELECT {_DAY} AS day, sum(abs(f.point - m.total_demand_mw)) AS num, count(*) AS n
@@ -90,8 +91,15 @@ def pair_days(
     horizon = cfg.forecast.horizon_steps * INTERVAL
     with engine.begin() as conn:
         # One process per query: parallel workers share the container's 64 MB of /dev/shm,
-        # which a few of these at once exhaust.
-        conn.execute(text("SET LOCAL max_parallel_workers_per_gather = 0"))
+        # which a few of these at once exhaust. No nested loop: with one table's statistics
+        # behind the other's, the planner chose one that ran for over a minute. And a limit,
+        # so a bad plan can never hold up the worker's next tick for long.
+        for setting in (
+            "max_parallel_workers_per_gather = 0",
+            "enable_nestloop = off",
+            "statement_timeout = '60s'",
+        ):
+            conn.execute(text(f"SET LOCAL {setting}"))
         rows = conn.execute(
             text(query),
             {
