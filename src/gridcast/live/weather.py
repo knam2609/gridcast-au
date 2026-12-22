@@ -216,23 +216,47 @@ def fetch_runs(
     return pd.concat(parts, ignore_index=True), records, _now()
 
 
-def stored_runs(engine: Engine, cfg: AppConfig, first: pd.Timestamp) -> set[pd.Timestamp]:
-    """GFS runs from ``first`` whose every key is stored (all-missing keys excepted, which
-    are never stored: such a run is fetched again, and nothing changes)."""
+def _keys_stored(engine: Engine, cfg: AppConfig, first: pd.Timestamp) -> dict[pd.Timestamp, bool]:
+    """GFS runs from ``first`` with a stored row, and whether every key of each is stored."""
     fc = cfg.weather.forecasts
     full = len(cfg.weather.sites) * len(fc.offsets_days) * int(pd.Timedelta(fc.run_every) / HOUR)
     with engine.connect() as conn:
         rows = conn.execute(
             text(
                 """
-                SELECT run_init FROM weather_forecasts
-                WHERE model = :model AND run_init >= :first
-                GROUP BY run_init HAVING count(*) = :full
+                SELECT run_init, count(*) = :full AS whole FROM weather_forecasts
+                WHERE model = :model AND run_init >= :first GROUP BY run_init
                 """
             ),
             {"model": fc.model, "first": first.to_pydatetime(), "full": full},
         ).all()
-    return {pd.Timestamp(r.run_init).tz_convert("UTC") for r in rows}
+    return {pd.Timestamp(r.run_init).tz_convert("UTC"): bool(r.whole) for r in rows}
+
+
+def stored_runs(engine: Engine, cfg: AppConfig, first: pd.Timestamp) -> set[pd.Timestamp]:
+    """GFS runs from ``first`` whose every key is stored. All-missing keys are never stored:
+    a run with one is fetched again, and only what it was missing is added."""
+    return {run for run, whole in _keys_stored(engine, cfg, first).items() if whole}
+
+
+def _not_stored(engine: Engine, frame: pd.DataFrame, runs: Sequence[pd.Timestamp]) -> pd.DataFrame:
+    """The rows of ``frame`` whose key is not stored yet."""
+    with engine.connect() as conn:
+        held = {
+            (r.model, r.site_id, int(r.offset_days), pd.Timestamp(r.valid_time))
+            for r in conn.execute(
+                text(
+                    "SELECT model, site_id, offset_days, valid_time FROM weather_forecasts "
+                    "WHERE run_init = ANY(:runs)"
+                ),
+                {"runs": [r.to_pydatetime() for r in runs]},
+            )
+        }
+    keys = zip(
+        frame["model"], frame["site_id"], frame["offset_days"], frame["valid_time"], strict=True
+    )
+    new = [(m, s, int(k), pd.Timestamp(t)) not in held for m, s, k, t in keys]
+    return frame[new].reset_index(drop=True)
 
 
 def _store_forecasts(
@@ -383,6 +407,9 @@ def due_live_runs(engine: Engine, cfg: AppConfig, now: pd.Timestamp) -> list[pd.
     run whose own listing was missed (the worker was down) is due once a later one is
     listed: it was published, and it is stored late, at ``now``. Runs up to the handover
     are the backfill's, never due here.
+
+    A run stored in part (the API had no value for some hour) is due again until it is whole
+    or its last hour has passed, when no forecast can read what is missing.
     """
     meta = cfg.live.gfs_meta
     cutoff = now - pd.Timedelta(minutes=meta.wait_minutes)
@@ -414,7 +441,12 @@ def due_live_runs(engine: Engine, cfg: AppConfig, now: pd.Timestamp) -> list[pd.
         first = max(first, last + every)
     if newest < first:
         return []
-    done = stored_runs(engine, cfg, first)
+    reach = pd.Timedelta(days=max(cfg.weather.forecasts.offsets_days)) + every - HOUR
+    done = {
+        run
+        for run, whole in _keys_stored(engine, cfg, first).items()
+        if whole or now >= run + reach
+    }
     return [r for r in pd.date_range(first, newest, freq=every) if r not in done]
 
 
@@ -426,14 +458,16 @@ def store_live_runs(
     runs: Sequence[pd.Timestamp],
 ) -> WeatherLoad | None:
     """Fetch and store ``runs`` under the live rule, with ``available_at = now`` (the time of
-    the check that found them due)."""
+    the check that found them due). Of a run stored in part, only the missing keys are added:
+    its stored rows keep their values and the time they became usable (a revision is the
+    refetch's to find)."""
     if not runs:
         return None
     floor = max(runs) + pd.Timedelta(hours=cfg.live.gfs_meta.min_delay_hours)
     if now < floor:
         raise ValueError(f"run {max(runs)} cannot be stored before {floor}")
     frame, records, _ = fetch_runs(cfg, client, runs)
-    rows = _validate_stored(cfg, frame)
+    rows = _not_stored(engine, _validate_stored(cfg, frame), runs)
     rows["available_at"] = now
     rows["availability_rule"] = RULE_LIVE
     return _store_forecasts(engine, cfg, SOURCE_LIVE, rows, records, runs)
