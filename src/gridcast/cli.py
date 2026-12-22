@@ -784,6 +784,99 @@ def monitor_limits(region: Annotated[str, typer.Option(help="Region id")] = "VIC
     typer.echo("equal to configs/base.yaml")
 
 
+@app.command("monitor-notify")
+def monitor_notify(region: Annotated[str, typer.Option(help="Region id")] = "VIC1") -> None:
+    """M7 step 5: one pass of the host watcher (launchd runs it every minute): raise
+    worker_silent, and send a macOS notification for each alarm opened or closed."""
+    from pathlib import Path
+
+    import pandas as pd
+    from sqlalchemy import create_engine
+
+    from gridcast.live.notify import notify_pass
+
+    engine = create_engine(
+        get_settings().database_url,
+        connect_args={"options": "-c timezone=UTC", "connect_timeout": 10},
+    )
+    now = pd.Timestamp.now(tz="UTC")
+    state = Path.home() / "Library" / "Application Support" / "gridcast" / "monitor_notify.json"
+    silent = load_config().live.monitor.worker_silent_minutes
+    got = notify_pass(engine, region, silent, state, now)
+    if got.sent or got.failed or not got.reachable:  # a quiet pass leaves no line in the log
+        reach = "reachable" if got.reachable else "UNREACHABLE"
+        typer.echo(
+            f"{now:%Y-%m-%dT%H:%M:%SZ} database {reach}, sent {got.sent}, failed {got.failed}"
+        )
+    if got.failed:
+        raise typer.Exit(1)
+
+
+@app.command("monitor-status")
+def monitor_status(region: Annotated[str, typer.Option(help="Region id")] = "VIC1") -> None:
+    """M7 step 5: the open alarms, those closed in the last 7 days, the last cycles and the
+    feeds' ages (read-only)."""
+    import pandas as pd
+    from sqlalchemy import text
+
+    from gridcast.database.engine import get_engine
+    from gridcast.live import worker
+
+    cfg, engine, now = load_config(), get_engine(), pd.Timestamp.now(tz="UTC")
+
+    def when(value: Any) -> str:
+        return "" if value is None else f"{pd.Timestamp(value).tz_convert('UTC'):%Y-%m-%d %H:%M}"
+
+    with engine.connect() as conn:
+        alarms = conn.execute(
+            text(
+                "SELECT kind, subject, opened_at, closed_at, notify, notified_open_at, detail "
+                "FROM monitor_alarms WHERE region_id = :r AND (closed_at IS NULL OR "
+                "closed_at > :since) ORDER BY closed_at IS NOT NULL, opened_at DESC"
+            ),
+            {"r": region, "since": (now - pd.Timedelta(days=7)).to_pydatetime()},
+        ).all()
+        cycles = conn.execute(
+            text(
+                "SELECT issue_time, kind, retrain, finished_at FROM live_cycles "
+                "WHERE region_id = :r ORDER BY issue_time DESC LIMIT 6"
+            ),
+            {"r": region},
+        ).all()
+    for title, part in (
+        ("Open alarms", [a for a in alarms if a.closed_at is None]),
+        ("Closed in the last 7 days", [a for a in alarms if a.closed_at is not None]),
+    ):
+        typer.echo(f"{title}: {len(part) or 'none'}")
+        if part:
+            rows = [
+                [
+                    a.kind + (f" ({a.subject})" if a.subject else ""),
+                    when(a.opened_at),
+                    when(a.closed_at),
+                    when(a.notified_open_at) if a.notify else "never notified",
+                    json.dumps(a.detail)[:80],
+                ]
+                for a in part
+            ]
+            heads = ["alarm", "opened (UTC)", "closed", "notified", "detail"]
+            typer.echo(tabulate(rows, headers=heads, tablefmt="github"))
+    typer.echo(f"Last cycles: {'none' if not cycles else ''}")
+    if cycles:
+        rows = [
+            [
+                when(c.issue_time),
+                c.kind,
+                str(c.retrain),
+                f"{(c.finished_at - c.issue_time).total_seconds() / 60:.1f} min",
+            ]
+            for c in cycles
+        ]
+        heads = ["issue time (UTC)", "kind", "retrain", "published after"]
+        typer.echo(tabulate(rows, headers=heads, tablefmt="github"))
+    typer.echo(json.dumps(worker.feed_ages(engine, cfg, now), indent=2))
+
+
 @app.command("live-status")
 def live_status(
     ticks: Annotated[int, typer.Option(help="How many recent ticks to show")] = 12,

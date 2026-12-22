@@ -153,7 +153,7 @@ Every rule and threshold below is fixed in `configs/base.yaml` before go-live.
 | `cycle_failed` | A cycle raised an error | every cycle |
 | `retrain_overdue`, `retrain_failed` | A due retrain is not stored 6 h after the stored ERA5 covers its cutoff, or 10 days after its date in any case (step 5); or it failed | every 5 min |
 | `disk_low` (step 5) | Less than 15 GB free on the system disk, or 20 GB on the data root's | every 5 min |
-| `worker_silent` | No cycle record for 15 min, or the database is unreachable (raised by the host watcher) | every minute, on the host |
+| `worker_silent` | No worker tick with a working `monitor` step for 15 min (step 5), or the database is unreachable (raised by the host watcher) | every minute, on the host |
 | `accuracy` | C's rolling 7-day pooled MAE is above the 95th percentile of the holdout's rolling 7-day MAE | daily |
 | `coverage` | The served 80% interval's rolling 7-day coverage is outside the 2.5th–97.5th percentiles of the holdout's | daily |
 | `alert_rate` | A calibrated v2 detector's rolling 28-day share of p ≤ 0.01 is above the 99th percentile of its own development and holdout values (step 5; no lower limit) | daily |
@@ -364,6 +364,10 @@ Once MMSDM February 2027 is published:
      - `live/synthetic.py`: a synthetic live system on a simulated clock, shared by the tests and the self-test.
      - **Found by repeating the tests:** the daily accuracy query took 76 s once, on a nested loop chosen from stale statistics; it is now bounded, planned without nested loops or parallel workers (the container's `/dev/shm` is 64 MB), and stopped after 60 s.
      - **Tests:** unit 1,015 passed, integration 157 passed (the full suites).
+   - **5c, the host watcher (2026-12-23):**
+     - `gridcast monitor-notify` (`live/notify.py`), one pass a minute by its own launchd agent: raises `worker_silent`, then sends one macOS notification for each alarm opened and one for each closed, and records when. A failed notification is tried again a minute later; more than five waiting become one summary. `drift` is never sent.
+     - An unreachable database is said once, and once more when it is back; that state is in `~/Library/Application Support/gridcast/monitor_notify.json`, because there is no database to hold it.
+     - `make notify-install`, `notify-uninstall`, `monitor-status`. The installer (worker and watcher) now also refuses a worktree on a branch, and a database not at the worktree's migration: the main database is at 0011, and the `monitor` step needs 0013.
 6. **Go-live:** move the worker's worktree to the go-live commit, run `gridcast live-backfill` once, then start the worker's cycles; the 7-day burn-in; the clock's start written into this plan and committed before the burn-in ends. The handoff is updated weekly until the judgment.
 7. **The judgment code:** `gridcast evaluate-post-holdout` (with its lock), the official-month and AEMO-benchmark ingestion, `gridcast report-m7`; tests on synthetic data. Committed before the judgment.
 8. **The judgment** (after MMSDM February 2027 is published): one run, `reports/m7_live.md`, the README (with the note on M2's 6-hour assumption, step 1); then a post-holdout snapshot for the public app, which the user publishes as a release. A question round comes first.
