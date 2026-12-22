@@ -25,7 +25,7 @@ from gridcast.dashboard.source import (
 from gridcast.dashboard.times import iso_utc
 from gridcast.showcase import checks
 from tests.dashboard_fixtures import MONITOR_NOW as NOW
-from tests.dashboard_fixtures import T_DEV, T_HOLD, SyntheticApi
+from tests.dashboard_fixtures import T_DEV, T_HOLD, SyntheticApi, monitor_alarm
 
 UTC = dt.UTC
 
@@ -177,6 +177,7 @@ def test_the_monitoring_page_shows_the_worker_now() -> None:
     )
     tables = checks._tables(at.main)
     assert set(tables) == {
+        "monitor_days",
         "monitor_feeds",
         "monitor_steps",
         "monitor_failed_ticks",
@@ -194,11 +195,62 @@ def test_the_monitoring_page_shows_the_worker_now() -> None:
         "2 h 26 min ago",
         "—",
     ]
-    assert len(at.main.get("plotly_chart")) == 1
+    assert len(at.main.get("plotly_chart")) == 3
     assert any("still open at" in str(c.value) and ": 1 (" in str(c.value) for c in at.caption)
     cycles = next(k for k in api.calls if k.startswith("/v1/monitor/cycles"))
     # the 24 hours of issue times before the next one
     assert "start=2026-12-21T03:30:00Z" in cycles and "end=2026-12-22T03:30:00Z" in cycles
+
+
+def test_the_monitoring_page_lists_the_alarms() -> None:
+    api = LiveApi()
+    at = _run(text.MONITORING, T_HOLD, RecordingSource(api))
+    assert any("Open alarms: none" in str(m.value) for m in at.markdown)
+    api.alarms = [
+        monitor_alarm("disk_low", "Low disk space", "system"),
+        monitor_alarm("drift", "Inputs have drifted", "demand", opened_at="2026-12-22T03:00:00Z"),
+        monitor_alarm("cycle_failed", "A cycle failed", closed_at="2026-12-22T02:50:00Z"),
+    ]
+    at = _run(text.MONITORING, T_HOLD, RecordingSource(api))
+    assert not at.exception and not at.error
+    assert any("Open alarms: 2" in str(m.value) for m in at.markdown)
+    tables = checks._tables(at.main)
+    shown = tables["monitor_open_alarms"]
+    assert list(shown["alarm"]) == ["Inputs have drifted", "Low disk space"]  # newest first
+    assert list(shown["about"]) == ["demand", "system"]
+    assert list(shown["notified"]) == ["shown only", "not yet"]
+    assert list(shown["found when it opened"])[1] == "free_gb: 9.5, least_gb: 15"
+    assert list(tables["monitor_closed_alarms"]["alarm"]) == ["A cycle failed"]
+    alarms = next(k for k in api.calls if k.startswith("/v1/monitor/alarms"))
+    assert "start=2026-12-15T03:07:00Z" in alarms and "end=2026-12-22T03:07:00Z" in alarms
+
+
+def test_the_daily_metrics_are_drawn_as_served_with_their_limits() -> None:
+    source = RecordingSource(LiveApi())
+    at = _run(text.MONITORING, T_HOLD, source)
+    run = checks.collect(at, text.MONITORING, T_HOLD, False, source.replies)
+    assert checks.chart_fidelity(run) == []
+    accuracy, coverage = run.charts[1:]
+    names = [[t["name"] for t in c["data"]] for c in (accuracy, coverage)]
+    assert names == [
+        ["Upper limit (407.7)", "Value", "Outside the limits"],
+        ["Upper limit (0.9038)", "Lower limit (0.6431)", "Value"],
+    ]
+    assert accuracy["data"][1]["x"] == [f"2026-12-{d} 00:00:00" for d in (19, 20, 21)]
+    assert accuracy["data"][2]["y"] == [420.0]
+    table = run.tables["monitor_days"]
+    assert list(table["about"]) == ["—", "—", "price level", "demand"]
+    assert list(table["status"]) == ["outside", "ok", "ok", "outside"]
+    assert set(map(str, table["NEM day"])) == {"2026-12-21"}  # the newest day only
+
+
+def test_the_monitoring_page_without_a_measured_day_says_so() -> None:
+    body = {"region": "VIC1", "start": "", "end": "", "days": []}
+    api = LiveApi(faults={"/v1/monitor/days": (200, body)})
+    at = _run(text.MONITORING, T_HOLD, RecordingSource(api))
+    assert not at.exception and not at.error
+    assert len(at.main.get("plotly_chart")) == 1
+    assert any("No complete NEM day" in str(i.value) for i in at.info)
 
 
 def test_the_monitoring_page_from_a_snapshot_says_it_needs_the_api(tmp_path: Path) -> None:

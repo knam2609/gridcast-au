@@ -468,6 +468,14 @@ def monitor_ticks_request(start: dt.datetime, end: dt.datetime) -> Request:
     return Request.of("/v1/monitor/ticks", start=start, end=end)
 
 
+def monitor_alarms_request(start: dt.datetime, end: dt.datetime) -> Request:
+    return Request.of("/v1/monitor/alarms", start=start, end=end)
+
+
+def monitor_days_request(start: dt.datetime, end: dt.datetime) -> Request:
+    return Request.of("/v1/monitor/days", start=start, end=end)
+
+
 @dataclass(frozen=True)
 class EventList:
     """Every served event, in the API's order, and the requests of its pages."""

@@ -698,3 +698,99 @@ def failed_ticks_table(body: Mapping[str, Any]) -> Columns:
         "failed steps": [", ".join(s["name"] for s in t["steps"] if not s["ok"]) for t in failed],
         "errors": [" | ".join(s["error"] or "" for s in t["steps"] if not s["ok"]) for t in failed],
     }
+
+
+def _subject(item: Mapping[str, Any]) -> str:
+    return str(item["subject"]).replace("_", " ") or "—"
+
+
+def _fact(value: Any) -> str:
+    return f"{value:.4g}" if isinstance(value, float) else str(value)
+
+
+def alarms_table(alarms: Sequence[Item], closed: bool) -> Columns:
+    """Open or closed alarms, newest first: what each means, what the check found, when it
+    opened, and when it closed or whether it was notified."""
+    shown = sorted(alarms, key=lambda a: parse_utc(a["opened_at"]), reverse=True)
+    out: Columns = {
+        "alarm": _ys(shown, "title"),
+        "about": [_subject(a) for a in shown],
+        "found when it opened": [
+            ", ".join(f"{k}: {_fact(v)}" for k, v in a["detail"].items() if v is not None)
+            for a in shown
+        ],
+        "opened (NEM)": [nem_text(parse_utc(a["opened_at"])) for a in shown],
+    }
+    if closed:
+        out["closed (NEM)"] = [nem_text(parse_utc(a["closed_at"])) for a in shown]
+    else:
+        out["notified"] = [
+            "shown only" if not a["notify"] else ("yes" if a["notified_open_at"] else "not yet")
+            for a in shown
+        ]
+    return out
+
+
+DAILY_NAMES = {
+    "accuracy": "LightGBM C error, 7 days (MAE, MW)",
+    "coverage": "80% interval coverage, 7 days",
+    "alert_rate": "Share of p ≤ 0.01, 28 days",
+    "drift": "Input drift, 28 days (PSI)",
+}
+
+
+def days_table(body: Mapping[str, Any]) -> Columns:
+    """Each metric's newest day against its limits."""
+    newest: dict[tuple[str, str], Item] = {}
+    for d in body["days"]:  # served by day, so the last one seen is the newest
+        newest[(d["metric"], d["subject"])] = d
+    shown = [d for m in DAILY_NAMES for (metric, _), d in sorted(newest.items()) if metric == m]
+    return {
+        "metric": [DAILY_NAMES[d["metric"]] for d in shown],
+        "about": [_subject(d) for d in shown],
+        "status": ["outside" if d["breached"] else "ok" for d in shown],
+        "value": _ys(shown, "value"),
+        "lower limit": _ys(shown, "lower_limit"),
+        "upper limit": _ys(shown, "upper_limit"),
+        "NEM day": _ys(shown, "day"),
+    }
+
+
+def daily_figure(
+    body: Mapping[str, Any], metric: str, key: str, title: str, y_title: str, palette: Palette
+) -> go.Figure:
+    """One daily metric (without subjects) as a line, its limits dashed and named, and each
+    day outside them marked. A day that is not stored leaves a gap in the days, not a zero."""
+    days = [d for d in body["days"] if d["metric"] == metric]
+    fig = go.Figure()
+
+    def add(items: Sequence[Item], field: str, role: str, name: str, **style: Any) -> None:
+        fig.add_trace(
+            go.Scatter(
+                x=_xs(items, "day_start"),
+                y=_ys(items, field),
+                name=name,
+                hovertemplate="%{y:.4g}",
+                meta=_meta(role, "known", [key], "days", "nem:day_start", field),
+                **style,
+            )
+        )
+
+    dashed = {"color": palette.ink_secondary, "width": 1.5, "dash": "6px,4px"}
+    for field, name in (("upper_limit", "Upper limit"), ("lower_limit", "Lower limit")):
+        having = [d for d in days if d[field] is not None]
+        if having:
+            label = f"{name} ({_fact(having[-1][field])})"
+            add(having, field, f"daily_{metric}_{field}", label, mode="lines", line=dashed)
+    line = {"color": palette.series1, "width": 2}
+    marker = {"color": palette.series1, "size": 8}
+    add(days, "value", f"daily_{metric}", "Value", mode="lines+markers", line=line, marker=marker)
+    outside = [d for d in days if d["breached"]]
+    if outside:
+        ring = {"color": palette.surface, "width": 2}
+        cross = {"color": palette.severe, "size": 12, "symbol": "x", "line": ring}
+        role, name = f"daily_{metric}_outside", "Outside the limits"
+        add(outside, "value", role, name, mode="markers", marker=cross)
+    _layout(fig, palette, title, y_title, "NEM day (the window's last)")
+    fig.update_layout(height=320)
+    return fig

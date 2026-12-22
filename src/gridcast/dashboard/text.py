@@ -65,8 +65,13 @@ NOTE_EXPLAIN_POST = (
 )
 NOTE_MONITOR_NOW = (
     "The live worker now, read from the API on every run; the moment t in the sidebar does "
-    "not apply here. Alarms, rolling accuracy and coverage, alert rate and drift come in a "
-    "later step."
+    "not apply here."
+)
+NOTE_MONITOR_DAILY = (
+    "Operational monitoring, one value per complete NEM day. The limits come from the "
+    "development and holdout periods and were fixed before go-live. These numbers do not "
+    "judge the forecasts: the post-holdout criteria are evaluated once, at the end of the "
+    "period."
 )
 NOTE_MONITOR_SNAPSHOT = (
     "Monitoring needs the live API: the public snapshot is a fixed archive and records no "

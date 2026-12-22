@@ -476,6 +476,20 @@ class RetrainStatus(BaseModel):
     due: str | None = Field(description="A scheduled retrain whose date has come, not stored")
 
 
+class Alarm(BaseModel):
+    alarm_id: int
+    kind: str
+    subject: str = Field(description="The detector, input or disk it is about; '' if only one")
+    title: str = Field(description="What the kind means")
+    opened_at: dt.datetime
+    closed_at: dt.datetime | None = Field(description="Null while it is open")
+    detail: dict[str, Any] = Field(description="What the check found when it opened")
+    closing: dict[str, Any] | None = Field(description="What it found when it closed")
+    notify: bool = Field(description="Sent as a macOS notification (drift is only shown)")
+    notified_open_at: dt.datetime | None
+    notified_closed_at: dt.datetime | None
+
+
 class MonitorStatus(BaseModel):
     region: str
     now: dt.datetime
@@ -484,6 +498,7 @@ class MonitorStatus(BaseModel):
     feeds: FeedStatus
     cycles: CycleStatus
     retrains: RetrainStatus
+    open_alarms: list[Alarm] = Field(description="The alarms open now, oldest first")
 
 
 class CycleRecord(BaseModel):
@@ -512,3 +527,38 @@ class Ticks(BaseModel):
     start: dt.datetime
     end: dt.datetime
     ticks: list[Tick] = Field(description="Ticks started in [start, end), oldest first")
+
+
+class Alarms(BaseModel):
+    region: str
+    start: dt.datetime
+    end: dt.datetime
+    alarms: list[Alarm] = Field(
+        description="The alarms open at some time in [start, end), oldest first"
+    )
+
+
+class MetricDay(BaseModel):
+    day: dt.date = Field(description="The window's last NEM day")
+    day_start: dt.datetime = Field(description="That day's NEM midnight")
+    metric: Literal["accuracy", "coverage", "alert_rate", "drift"]
+    subject: str = Field(description="The detector or input; '' for accuracy and coverage")
+    value: float = Field(
+        description="accuracy: 7-day pooled MAE of C (MW); coverage: 7-day coverage of the 80% "
+        "interval; alert_rate: 28-day share of p ≤ 0.01; drift: PSI of 28 days against the "
+        "training window's same season"
+    )
+    n: int | None = Field(description="Pairs or scored intervals pooled")
+    lower_limit: float | None
+    upper_limit: float
+    breached: bool
+    computed_at: dt.datetime
+
+
+class MetricDays(BaseModel):
+    region: str
+    start: dt.datetime
+    end: dt.datetime
+    days: list[MetricDay] = Field(
+        description="NEM days that start in [start, end), by day, metric and subject"
+    )

@@ -825,7 +825,7 @@
           "monitoring"
         ],
         "summary": "Monitor Status",
-        "description": "The live worker now: its latest tick and each step's record, the feeds' newest\nrows, the published cycles and the live retrains (alarms come in step 5).",
+        "description": "The live worker now: its latest tick and each step's record, the feeds' newest\nrows, the published cycles, the live retrains and the open alarms.",
         "operationId": "monitor_status_v1_monitor_status_get",
         "parameters": [
           {
@@ -1076,6 +1076,210 @@
           }
         }
       }
+    },
+    "/v1/monitor/alarms": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Monitor Alarms",
+        "description": "The alarms open at some time in [start, end): when each opened and closed, what the\ncheck found, and when the host watcher notified it.",
+        "operationId": "monitor_alarms_v1_monitor_alarms_get",
+        "parameters": [
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alarms still open at or after (default: end − 7 days)",
+              "title": "Start"
+            },
+            "description": "Alarms still open at or after (default: end − 7 days)"
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alarms opened before (default: now); at most 92 days after start",
+              "title": "End"
+            },
+            "description": "Alarms opened before (default: now); at most 92 days after start"
+          },
+          {
+            "name": "region",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "NEM region; only VIC1 is published",
+              "default": "VIC1",
+              "title": "Region"
+            },
+            "description": "NEM region; only VIC1 is published"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Alarms"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Valid input, nothing published there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database or a product is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/monitor/days": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Monitor Days",
+        "description": "The daily monitoring metrics of the NEM days that start in [start, end): rolling\naccuracy and coverage, each detector's alert rate and the inputs' drift, with the\nlimits each was held against. Monitoring, not the post-holdout judgment.",
+        "operationId": "monitor_days_v1_monitor_days_get",
+        "parameters": [
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "NEM days starting from (default: end − 28 days)",
+              "title": "Start"
+            },
+            "description": "NEM days starting from (default: end − 28 days)"
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "NEM days starting before (default: now); at most 92 days after start",
+              "title": "End"
+            },
+            "description": "NEM days starting before (default: now); at most 92 days after start"
+          },
+          {
+            "name": "region",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "NEM region; only VIC1 is published",
+              "default": "VIC1",
+              "title": "Region"
+            },
+            "description": "NEM region; only VIC1 is published"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricDays"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Valid input, nothing published there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database or a product is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1195,6 +1399,143 @@
           "intervals"
         ],
         "title": "Actuals"
+      },
+      "Alarm": {
+        "properties": {
+          "alarm_id": {
+            "type": "integer",
+            "title": "Alarm Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "subject": {
+            "type": "string",
+            "title": "Subject",
+            "description": "The detector, input or disk it is about; '' if only one"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "description": "What the kind means"
+          },
+          "opened_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Opened At"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At",
+            "description": "Null while it is open"
+          },
+          "detail": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Detail",
+            "description": "What the check found when it opened"
+          },
+          "closing": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closing",
+            "description": "What it found when it closed"
+          },
+          "notify": {
+            "type": "boolean",
+            "title": "Notify",
+            "description": "Sent as a macOS notification (drift is only shown)"
+          },
+          "notified_open_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notified Open At"
+          },
+          "notified_closed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notified Closed At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alarm_id",
+          "kind",
+          "subject",
+          "title",
+          "opened_at",
+          "closed_at",
+          "detail",
+          "closing",
+          "notify",
+          "notified_open_at",
+          "notified_closed_at"
+        ],
+        "title": "Alarm"
+      },
+      "Alarms": {
+        "properties": {
+          "region": {
+            "type": "string",
+            "title": "Region"
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time",
+            "title": "End"
+          },
+          "alarms": {
+            "items": {
+              "$ref": "#/components/schemas/Alarm"
+            },
+            "type": "array",
+            "title": "Alarms",
+            "description": "The alarms open at some time in [start, end), oldest first"
+          }
+        },
+        "type": "object",
+        "required": [
+          "region",
+          "start",
+          "end",
+          "alarms"
+        ],
+        "title": "Alarms"
       },
       "Anchor": {
         "properties": {
@@ -2799,6 +3140,126 @@
         ],
         "title": "Meta"
       },
+      "MetricDay": {
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day",
+            "description": "The window's last NEM day"
+          },
+          "day_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Day Start",
+            "description": "That day's NEM midnight"
+          },
+          "metric": {
+            "type": "string",
+            "enum": [
+              "accuracy",
+              "coverage",
+              "alert_rate",
+              "drift"
+            ],
+            "title": "Metric"
+          },
+          "subject": {
+            "type": "string",
+            "title": "Subject",
+            "description": "The detector or input; '' for accuracy and coverage"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value",
+            "description": "accuracy: 7-day pooled MAE of C (MW); coverage: 7-day coverage of the 80% interval; alert_rate: 28-day share of p ≤ 0.01; drift: PSI of 28 days against the training window's same season"
+          },
+          "n": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N",
+            "description": "Pairs or scored intervals pooled"
+          },
+          "lower_limit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lower Limit"
+          },
+          "upper_limit": {
+            "type": "number",
+            "title": "Upper Limit"
+          },
+          "breached": {
+            "type": "boolean",
+            "title": "Breached"
+          },
+          "computed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Computed At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "day",
+          "day_start",
+          "metric",
+          "subject",
+          "value",
+          "n",
+          "lower_limit",
+          "upper_limit",
+          "breached",
+          "computed_at"
+        ],
+        "title": "MetricDay"
+      },
+      "MetricDays": {
+        "properties": {
+          "region": {
+            "type": "string",
+            "title": "Region"
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time",
+            "title": "End"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/MetricDay"
+            },
+            "type": "array",
+            "title": "Days",
+            "description": "NEM days that start in [start, end), by day, metric and subject"
+          }
+        },
+        "type": "object",
+        "required": [
+          "region",
+          "start",
+          "end",
+          "days"
+        ],
+        "title": "MetricDays"
+      },
       "MetricSet": {
         "properties": {
           "source": {
@@ -2868,6 +3329,14 @@
           },
           "retrains": {
             "$ref": "#/components/schemas/RetrainStatus"
+          },
+          "open_alarms": {
+            "items": {
+              "$ref": "#/components/schemas/Alarm"
+            },
+            "type": "array",
+            "title": "Open Alarms",
+            "description": "The alarms open now, oldest first"
           }
         },
         "type": "object",
@@ -2878,7 +3347,8 @@
           "worker",
           "feeds",
           "cycles",
-          "retrains"
+          "retrains",
+          "open_alarms"
         ],
         "title": "MonitorStatus"
       },

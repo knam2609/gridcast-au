@@ -138,6 +138,10 @@ def description(cfg: AppConfig) -> str:
 
 CYCLES_START = "Issue times from (default: end − 24 h)"
 CYCLES_END = "Issue times before (default: now); at most 7 days after start"
+ALARMS_START = "Alarms still open at or after (default: end − 7 days)"
+ALARMS_END = "Alarms opened before (default: now); at most 92 days after start"
+DAYS_START = "NEM days starting from (default: end − 28 days)"
+DAYS_END = "NEM days starting before (default: now); at most 92 days after start"
 TICKS_START = "Ticks started from (default: end − 24 h)"
 TICKS_END = "Ticks started before (default: now); at most 2 days after start"
 
@@ -872,10 +876,13 @@ def create_app(
     # ------------------------------------------------------------------ monitoring (M7)
 
     def _window(
-        start: str | None, end: str | None, max_span: pd.Timedelta
+        start: str | None,
+        end: str | None,
+        max_span: pd.Timedelta,
+        default: pd.Timedelta = mon.DEFAULT_SPAN,
     ) -> tuple[pd.Timestamp, pd.Timestamp]:
         hi = mon.now() if end is None else parse_instant("end", end)
-        lo = hi - mon.DEFAULT_SPAN if start is None else parse_instant("start", start)
+        lo = hi - default if start is None else parse_instant("start", start)
         check_range(lo, hi, max_span)
         return lo, hi
 
@@ -887,7 +894,7 @@ def create_app(
     )
     def monitor_status(request: Request, region: RegionQ = "VIC1") -> m.MonitorStatus:
         """The live worker now: its latest tick and each step's record, the feeds' newest
-        rows, the published cycles and the live retrains (alarms come in step 5)."""
+        rows, the published cycles, the live retrains and the open alarms."""
         st = _state(request)
         cat = st.catalogue()
         _check_region(cat, region)
@@ -924,5 +931,46 @@ def create_app(
         st = _state(request)
         found = mon.ticks(st.engine, lo, hi)
         return m.Ticks(start=lo.to_pydatetime(), end=hi.to_pydatetime(), ticks=found)
+
+    @app.get("/v1/monitor/alarms", response_model=m.Alarms, responses=ERRORS, tags=["monitoring"])
+    def monitor_alarms(
+        request: Request,
+        start: Annotated[str | None, Query(description=ALARMS_START)] = None,
+        end: Annotated[str | None, Query(description=ALARMS_END)] = None,
+        region: RegionQ = "VIC1",
+    ) -> m.Alarms:
+        """The alarms open at some time in [start, end): when each opened and closed, what the
+        check found, and when the host watcher notified it."""
+        lo, hi = _window(start, end, mon.DAILY_MAX_SPAN, mon.ALARMS_SPAN)
+        st = _state(request)
+        cat = st.catalogue()
+        _check_region(cat, region)
+        return m.Alarms(
+            region=cat.region,
+            start=lo.to_pydatetime(),
+            end=hi.to_pydatetime(),
+            alarms=mon.alarms(st.engine, cat.region, lo, hi),
+        )
+
+    @app.get("/v1/monitor/days", response_model=m.MetricDays, responses=ERRORS, tags=["monitoring"])
+    def monitor_days(
+        request: Request,
+        start: Annotated[str | None, Query(description=DAYS_START)] = None,
+        end: Annotated[str | None, Query(description=DAYS_END)] = None,
+        region: RegionQ = "VIC1",
+    ) -> m.MetricDays:
+        """The daily monitoring metrics of the NEM days that start in [start, end): rolling
+        accuracy and coverage, each detector's alert rate and the inputs' drift, with the
+        limits each was held against. Monitoring, not the post-holdout judgment."""
+        lo, hi = _window(start, end, mon.DAILY_MAX_SPAN, mon.DAYS_SPAN)
+        st = _state(request)
+        cat = st.catalogue()
+        _check_region(cat, region)
+        return m.MetricDays(
+            region=cat.region,
+            start=lo.to_pydatetime(),
+            end=hi.to_pydatetime(),
+            days=mon.days(st.engine, cat.region, lo, hi),
+        )
 
     return app

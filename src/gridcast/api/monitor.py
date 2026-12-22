@@ -1,12 +1,12 @@
 """What the live worker has stored, served read-only (M7 step 4d; m7_plan.md §2.4).
 
-4d serves what is stored now: the worker's ticks and their steps (``live_ticks``), the
-published cycles (``live_cycles``), the feeds' newest rows and the live retrains
-(``model_runs``). Step 5 adds the alarms, the rolling accuracy and coverage, the alert rate
-and drift.
+The worker's ticks and their steps (``live_ticks``), the published cycles (``live_cycles``),
+the feeds' newest rows, the live retrains (``model_runs``) and, from step 5, the alarms
+(``monitor_alarms``) and the daily metrics with the limits they were held against
+(``monitor_days``: rolling accuracy and coverage, alert rate, drift).
 
-Nothing here is cached: each request reads the tables. A database before migration 0011 or
-0012 has no ticks or cycles, and those parts are empty.
+Nothing here is cached: each request reads the tables. A database before migration 0011,
+0012 or 0013 has no ticks, cycles or alarms, and those parts are empty.
 """
 
 from __future__ import annotations
@@ -20,13 +20,18 @@ from sqlalchemy import Connection, Engine, text
 from gridcast.api import models as m
 from gridcast.config import AppConfig
 from gridcast.forecasting.origins import nem_midnight_utc
+from gridcast.live.alarms import COLUMNS as ALARM_COLUMNS
+from gridcast.live.alarms import TEXTS
 from gridcast.live.continuation import live_batches, retrain_label, scheduled_retrains
 from gridcast.live.forecast import stored_retrains
 from gridcast.live.retrains import due_retrain
 
 CYCLES_MAX_SPAN = pd.Timedelta(days=7)
 TICKS_MAX_SPAN = pd.Timedelta(days=2)
+DAILY_MAX_SPAN = pd.Timedelta(days=92)  # alarms and daily metrics
 DEFAULT_SPAN = pd.Timedelta(hours=24)
+ALARMS_SPAN = pd.Timedelta(days=7)
+DAYS_SPAN = pd.Timedelta(days=28)
 RECENT = pd.Timedelta(hours=24)
 STEP_HISTORY = pd.Timedelta(days=7)
 ISSUE_STEP = pd.Timedelta(minutes=30)
@@ -252,12 +257,87 @@ def _retrains(engine: Engine, cfg: AppConfig, region: str, now: pd.Timestamp) ->
     )
 
 
+def _alarms(conn: Connection, region: str, where: str, params: dict[str, Any]) -> list[m.Alarm]:
+    if not _has(conn, "monitor_alarms"):
+        return []
+    rows = conn.execute(
+        text(
+            f"SELECT {ALARM_COLUMNS} FROM monitor_alarms WHERE region_id = :r AND {where} "
+            "ORDER BY opened_at, alarm_id"
+        ),
+        {"r": region, **params},
+    ).all()
+    return [
+        m.Alarm(
+            alarm_id=int(r.alarm_id),
+            kind=r.kind,
+            subject=r.subject,
+            title=TEXTS[r.kind],
+            opened_at=_dt(r.opened_at),
+            closed_at=_dt(r.closed_at),
+            detail=dict(r.detail),
+            closing=None if r.closing is None else dict(r.closing),
+            notify=bool(r.notify),
+            notified_open_at=_dt(r.notified_open_at),
+            notified_closed_at=_dt(r.notified_closed_at),
+        )
+        for r in rows
+    ]
+
+
+def alarms(engine: Engine, region: str, lo: pd.Timestamp, hi: pd.Timestamp) -> list[m.Alarm]:
+    """The alarms open at some time in [lo, hi), oldest first."""
+    with engine.connect() as conn:
+        return _alarms(
+            conn,
+            region,
+            "opened_at < :hi AND (closed_at IS NULL OR closed_at >= :lo)",
+            {"lo": lo.to_pydatetime(), "hi": hi.to_pydatetime()},
+        )
+
+
+def days(engine: Engine, region: str, lo: pd.Timestamp, hi: pd.Timestamp) -> list[m.MetricDay]:
+    """The daily metrics of the NEM days that start in [lo, hi)."""
+    with engine.connect() as conn:
+        if not _has(conn, "monitor_days"):
+            return []
+        rows = conn.execute(
+            text(
+                """
+                SELECT * FROM (
+                    SELECT day, day::timestamp AT TIME ZONE 'Etc/GMT-10' AS day_start, metric,
+                           subject, value, n, lower_limit, upper_limit, breached, computed_at
+                    FROM monitor_days WHERE region_id = :r
+                ) d WHERE day_start >= :lo AND day_start < :hi
+                ORDER BY day, metric, subject
+                """
+            ),
+            {"r": region, "lo": lo.to_pydatetime(), "hi": hi.to_pydatetime()},
+        ).all()
+    return [
+        m.MetricDay(
+            day=r.day,
+            day_start=_dt(r.day_start),
+            metric=r.metric,
+            subject=r.subject,
+            value=float(r.value),
+            n=None if r.n is None else int(r.n),
+            lower_limit=r.lower_limit,
+            upper_limit=float(r.upper_limit),
+            breached=bool(r.breached),
+            computed_at=_dt(r.computed_at),
+        )
+        for r in rows
+    ]
+
+
 def status(engine: Engine, cfg: AppConfig, region: str, now: pd.Timestamp) -> m.MonitorStatus:
     live_start = nem_midnight_utc(str(cfg.live.start))
     with engine.connect() as conn:
         worker = _worker(conn, now)
         feeds = _feeds(conn, cfg, region)
         cycles = _cycles(conn, region, live_start)
+        alarms = _alarms(conn, region, "closed_at IS NULL", {})
     return m.MonitorStatus(
         region=region,
         now=now.to_pydatetime(),
@@ -266,6 +346,7 @@ def status(engine: Engine, cfg: AppConfig, region: str, now: pd.Timestamp) -> m.
         feeds=feeds,
         cycles=cycles,
         retrains=_retrains(engine, cfg, region, now),
+        open_alarms=alarms,
     )
 
 

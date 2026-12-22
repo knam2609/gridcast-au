@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from gridcast.dashboard.source import Reply, Request
-from gridcast.dashboard.times import UTC, iso_utc, parse_utc
+from gridcast.dashboard.times import UTC, from_nem, iso_utc, parse_utc
 
 FIRST_ISSUE = dt.datetime(2023, 7, 31, 14, 0, tzinfo=UTC)
 HOLDOUT_START = dt.datetime(2025, 9, 30, 14, 0, tzinfo=UTC)
@@ -320,7 +320,52 @@ MONITOR_STATUS = {
         "next_scheduled": "2027-02-01",
         "due": None,
     },
+    "open_alarms": [],
 }
+
+
+def monitor_alarm(kind: str, title: str, subject: str = "", **over: Any) -> dict[str, Any]:
+    return {
+        "alarm_id": 1,
+        "kind": kind,
+        "subject": subject,
+        "title": title,
+        "opened_at": "2026-12-22T02:40:00Z",
+        "closed_at": None,
+        "detail": {"free_gb": 9.5, "least_gb": 15.0, "error": None},
+        "closing": None,
+        "notify": kind != "drift",
+        "notified_open_at": None,
+        "notified_closed_at": None,
+        **over,
+    }
+
+
+def _monitor_days() -> list[dict[str, Any]]:
+    """Three days: accuracy leaves its limit on the last, coverage stays inside."""
+    out = []
+    for k, day in enumerate((dt.date(2026, 12, 19), dt.date(2026, 12, 20), dt.date(2026, 12, 21))):
+        for metric, subject, value, lower, upper in (
+            ("accuracy", "", 380.0 + 20 * k, None, 407.7),
+            ("alert_rate", "price_level", 0.012, None, 0.0565),
+            ("coverage", "", 0.8, 0.6431, 0.9038),
+            ("drift", "demand", 0.6, None, 0.514),
+        ):
+            out.append(
+                {
+                    "day": day.isoformat(),
+                    "day_start": iso_utc(from_nem(day)),
+                    "metric": metric,
+                    "subject": subject,
+                    "value": value,
+                    "n": 1000,
+                    "lower_limit": lower,
+                    "upper_limit": upper,
+                    "breached": value > upper,
+                    "computed_at": "2026-12-22T00:00:00Z",
+                }
+            )
+    return out
 
 
 def _monitor_cycle(issue: str, kind: str, saved: bool) -> dict[str, Any]:
@@ -348,6 +393,7 @@ class SyntheticApi:
     def __init__(self, faults: Mapping[str, tuple[int, Any]] | None = None) -> None:
         self.faults = dict(faults or {})
         self.events = synthetic_events()
+        self.alarms: list[dict[str, Any]] = []
         self.calls: list[str] = []
 
     @property
@@ -380,7 +426,8 @@ class SyntheticApi:
         if path.startswith("/v1/anomalies/"):
             return self.event(int(path.rsplit("/", 1)[1]))
         if path == "/v1/monitor/status":
-            return Reply.of(200, MONITOR_STATUS)
+            open_now = [a for a in self.alarms if a["closed_at"] is None]
+            return Reply.of(200, {**MONITOR_STATUS, "open_alarms": open_now})
         if path == "/v1/monitor/cycles":
             cycles = [
                 _monitor_cycle("2026-12-22T02:00:00Z", "backfill", True),
@@ -394,6 +441,12 @@ class SyntheticApi:
                 _monitor_tick("2026-12-22T03:05:00Z", True),
             ]
             return Reply.of(200, {"start": "", "end": "", "ticks": ticks})
+        if path == "/v1/monitor/alarms":
+            body = {"region": "VIC1", "start": "", "end": "", "alarms": self.alarms}
+            return Reply.of(200, body)
+        if path == "/v1/monitor/days":
+            body = {"region": "VIC1", "start": "", "end": "", "days": _monitor_days()}
+            return Reply.of(200, body)
         return Reply.of(404, {"detail": f"no route {path}"})
 
     def meta(self) -> dict[str, Any]:

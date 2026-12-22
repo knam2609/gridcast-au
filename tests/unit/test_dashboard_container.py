@@ -169,7 +169,7 @@ def test_the_smoke_check_passes_on_the_synthetic_api() -> None:
     assert all(c.ok for c in checks), lines
     # the entry point, then 4 views at 4 moments and one --at, then Monitoring
     assert len(checks) == 1 + len(app.PAGES) * 5 + 1
-    assert checks[-1].view == text.MONITORING and checks[-1].charts == 1
+    assert checks[-1].view == text.MONITORING and checks[-1].charts == 3
     assert checks[0].view == "entry point" and checks[0].charts > 0
     assert lines[-1] == f"{len(checks)}/{len(checks)} page runs ok, 0 failed"
     assert lines[0].startswith("API /health: HTTP 200, ok")

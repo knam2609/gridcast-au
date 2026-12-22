@@ -43,6 +43,13 @@ INVALID_INPUTS: Final[tuple[tuple[str, dict[str, str], str], ...]] = (
     ("/v1/monitor/cycles", {"start": WINDOW["end"], "end": WINDOW["start"]}, "after start"),
     ("/v1/monitor/ticks", THREE_DAYS, "at most 2 days"),
     ("/v1/monitor/ticks", {"end": "yesterday"}, "ISO 8601"),
+    (
+        "/v1/monitor/alarms",
+        {"start": "2025-10-01T00:00:00Z", "end": "2026-02-01T00:00:00Z"},
+        "at most 92 days",
+    ),
+    ("/v1/monitor/days", {"start": WINDOW["end"], "end": WINDOW["start"]}, "after start"),
+    ("/v1/monitor/days", {"start": "2025-10-01"}, "offset"),
     ("/v1/anomalies/0", {}, "event_id"),
     ("/v1/anomalies/abc", {}, "event_id"),
     ("/v1/anomalies/99999999999999999999", {}, "event_id"),
@@ -66,6 +73,10 @@ SEARCH_PARAMETERS: Final[tuple[tuple[str, str], ...]] = (
     ("/v1/monitor/cycles", "end"),
     ("/v1/monitor/ticks", "start"),
     ("/v1/monitor/status", "region"),
+    ("/v1/monitor/alarms", "start"),
+    ("/v1/monitor/alarms", "end"),
+    ("/v1/monitor/days", "start"),
+    ("/v1/monitor/days", "end"),
 )
 
 SEARCH_LITERALS: Final[tuple[str, ...]] = (

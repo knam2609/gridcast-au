@@ -1,8 +1,9 @@
-"""Live monitoring (M7 step 4d): the worker now, as ``/v1/monitor/*`` serves it.
+"""Live monitoring (M7 steps 4d and 5d): the worker now, as ``/v1/monitor/*`` serves it.
 
-What is stored today: the latest tick and each step's record, the feeds' newest rows, the
-published cycles (counts, the last 24 hours' wall times) and the live retrains. Step 5 adds
-the alarms, rolling accuracy and coverage, the alert rate and drift.
+The open alarms and those of the last 7 days, the latest tick and each step's record, the
+feeds' newest rows, the published cycles (counts, the last 24 hours' wall times), the daily
+metrics against their limits (rolling accuracy and coverage, alert rate, drift) and the live
+retrains.
 
 The page does not replay: the moment *t* does not apply. From a snapshot (the public app)
 it only says that monitoring needs the live API.
@@ -16,10 +17,18 @@ import streamlit as st
 
 from gridcast.dashboard import figures, text
 from gridcast.dashboard.pages.common import Context, chart, table
-from gridcast.dashboard.source import monitor_cycles_request, monitor_ticks_request, snapshot_info
+from gridcast.dashboard.source import (
+    monitor_alarms_request,
+    monitor_cycles_request,
+    monitor_days_request,
+    monitor_ticks_request,
+    snapshot_info,
+)
 from gridcast.dashboard.times import parse_utc
 
 WINDOW = dt.timedelta(hours=24)
+ALARMS_WINDOW = dt.timedelta(days=7)
+DAYS_WINDOW = dt.timedelta(days=60)
 
 
 def render(ctx: Context) -> None:
@@ -71,6 +80,16 @@ def render(ctx: Context) -> None:
         f"Server time {text.nem_text(now)}."
     )
 
+    alarms = status["open_alarms"]
+    st.markdown(f"**Open alarms: {len(alarms) or 'none'}**")
+    if alarms:
+        table(figures.alarms_table(alarms, closed=False), "monitor_open_alarms")
+    recent = ctx.archive.get(monitor_alarms_request(now - ALARMS_WINDOW, now))
+    closed = [a for a in recent["alarms"] if a["closed_at"] is not None]
+    if closed:
+        st.markdown("**Alarms closed in the last 7 days**")
+        table(figures.alarms_table(closed, closed=True), "monitor_closed_alarms")
+
     st.markdown("**Feeds: newest row stored**")
     table(figures.feeds_table(status), "monitor_feeds")
 
@@ -94,6 +113,22 @@ def render(ctx: Context) -> None:
     if failed["errors"]:
         st.markdown("**Ticks with a failed step (last 24 h)**")
         table(failed, "monitor_failed_ticks")
+
+    st.markdown("**Daily metrics against their limits**")
+    st.caption(text.NOTE_MONITOR_DAILY)
+    request = monitor_days_request(now - DAYS_WINDOW, now)
+    body = ctx.archive.get(request)
+    if body["days"]:
+        for metric, title, y_title in (
+            ("accuracy", "Error of the served demand forecast, rolling 7 days", "MAE, MW"),
+            ("coverage", "Coverage of the served 80% interval, rolling 7 days", "share"),
+        ):
+            if any(d["metric"] == metric for d in body["days"]):
+                fig = figures.daily_figure(body, metric, request.key, title, y_title, ctx.palette)
+                chart(fig, f"monitor_{metric}")
+        table(figures.days_table(body), "monitor_days")
+    else:
+        st.info("No complete NEM day measured in the last 60 days.")
 
     st.markdown("**Live retrains**")
     if retrains["stored"]:

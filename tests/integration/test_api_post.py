@@ -12,6 +12,7 @@ from sqlalchemy import Engine, text
 
 from gridcast.api import app as app_mod
 from gridcast.api import monitor as mon
+from gridcast.live.alarms import Check, settle
 from gridcast.live.cycle import StateStore, create_post_runs, publish
 from gridcast.live.worker import StepOutcome, Tick, record_tick
 from gridcast.serving.sources import INTERVAL_COLUMNS
@@ -221,6 +222,7 @@ def test_monitoring_serves_what_the_worker_stored(
 
     monkeypatch.setattr(mon, "now", lambda: pd.Timestamp("2026-11-02", tz="UTC"))
     assert c.get("/v1/monitor/status").json()["retrains"]["due"] == "2026-11-01"
+    monkeypatch.setattr(mon, "now", lambda: now)
 
     body = c.get("/v1/monitor/cycles", params={"end": "2026-10-01T00:00:00Z"}).json()
     assert [pd.Timestamp(x["issue_time"]) for x in body["cycles"]] == list(fc.times)
@@ -236,3 +238,57 @@ def test_monitoring_serves_what_the_worker_stored(
     ).json()["ticks"]
     assert [t["ok"] for t in ticks] == [True, True, False]
     assert ticks[0]["steps"][0]["detail"] == {"inserted": {"market": 1}}
+
+
+def test_monitoring_serves_the_alarms_and_the_daily_metrics(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c, t0 = env.client, pd.Timestamp("2026-10-20 03:00", tz="UTC")
+    hour = pd.Timedelta(hours=1)
+    monkeypatch.setattr(mon, "now", lambda: t0 + 5 * hour)
+    assert c.get("/v1/monitor/status").json()["open_alarms"] == []
+    assert c.get("/v1/monitor/alarms").json()["alarms"] == []
+    assert c.get("/v1/monitor/days").json()["days"] == []
+
+    low = {"free_gb": 9.5, "least_gb": 15.0}
+    settle(env.db, "VIC1", [Check("disk_low", True, low, "system")], t0)
+    settle(env.db, "VIC1", [Check("issue_late", True)], t0 + hour)
+    settle(env.db, "VIC1", [Check("issue_late", False, {"on_time": True})], t0 + 2 * hour)
+    (held,) = c.get("/v1/monitor/status").json()["open_alarms"]
+    assert (held["kind"], held["subject"], held["title"]) == (
+        "disk_low",
+        "system",
+        "Low disk space",
+    )
+    assert held["detail"] == low and held["closed_at"] is None and held["notify"] is True
+
+    def kinds(lo: pd.Timestamp, hi: pd.Timestamp) -> list[str]:
+        params = {"start": lo.isoformat(), "end": hi.isoformat()}
+        return [a["kind"] for a in c.get("/v1/monitor/alarms", params=params).json()["alarms"]]
+
+    both = c.get("/v1/monitor/alarms").json()["alarms"]  # the last 7 days by default
+    assert [a["kind"] for a in both] == ["disk_low", "issue_late"]
+    assert both[1]["closing"] == {"on_time": True}
+    assert kinds(t0 + 3 * hour, t0 + 4 * hour) == ["disk_low"]  # issue_late had closed
+    assert kinds(t0 - 2 * hour, t0) == []  # the end is exclusive
+
+    with env.db.begin() as conn:
+        for day, value in (("2026-10-17", 250.0), ("2026-10-18", 420.0)):
+            conn.execute(
+                text(
+                    "INSERT INTO monitor_days (region_id, day, metric, value, n, upper_limit, "
+                    "breached, git_sha, computed_at) "
+                    "VALUES ('VIC1', :day, 'accuracy', :v, 10, 407.7, :v > 407.7, 'abc', :at)"
+                ),
+                {"day": day, "v": value, "at": t0.to_pydatetime()},
+            )
+    days = c.get("/v1/monitor/days").json()["days"]
+    assert [(d["day"], d["value"], d["breached"]) for d in days] == [
+        ("2026-10-17", 250.0, False),
+        ("2026-10-18", 420.0, True),
+    ]
+    # A NEM day starts at 14:00 UTC the day before; the window holds the days that start in it.
+    assert pd.Timestamp(days[1]["day_start"]) == pd.Timestamp("2026-10-17 14:00", tz="UTC")
+    params = {"start": "2026-10-17T14:00:00Z", "end": "2026-10-18T14:00:00Z"}
+    only = c.get("/v1/monitor/days", params=params).json()["days"]
+    assert [d["day"] for d in only] == ["2026-10-18"]
