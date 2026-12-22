@@ -30,9 +30,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from gridcast.dashboard import app, settings
+from gridcast.dashboard import app, settings, text
 from gridcast.dashboard.asof import Grid
-from gridcast.dashboard.source import ApiSource, Archive, SnapshotSource, Source
+from gridcast.dashboard.source import ApiSource, Archive, SnapshotSource, Source, snapshot_info
 from gridcast.dashboard.times import iso_utc, parse_utc
 
 ENTRY_POINT = Path(__file__).resolve().parents[3] / "dashboard" / "streamlit_app.py"
@@ -59,12 +59,16 @@ def moments(meta: Mapping[str, Any]) -> dict[str, dt.datetime]:
     demand = next(p for p in meta["products"] if p["product"] == "demand_point")
     holdout = parse_utc(next(s for s in demand["splits"] if s["split"] == "holdout")["first_issue"])
     minute = dt.timedelta(minutes=1)
-    return {
+    out = {
         "development, off the grid": grid.first_issue + dt.timedelta(days=1, minutes=7),
         "last development minute": holdout - minute,
         "first holdout issue time": holdout,
         "end of the replay": grid.last_moment,
     }
+    post = meta["splits"].get("post")
+    if post is not None:
+        out["first live (post) issue time"] = parse_utc(post[0])
+    return out
 
 
 def _script(view: str) -> None:
@@ -77,9 +81,16 @@ def _judge(at: Any, view: str, t: dt.datetime | None, seconds: float) -> PageChe
     charts = len(at.get("plotly_chart"))
     problems = [f"raised: {e.value}" for e in at.exception]
     problems += [f"error: {e.value}" for e in at.error]  # the fixed failure message is one
-    if charts == 0:
+    infos = [str(e.value) for e in at.info]
+    # Explanations are not served for post issue times; Monitoring draws a chart only when
+    # cycles were published in the last 24 hours.
+    chartless = (view == text.EXPLAIN and text.NOTE_EXPLAIN_POST in infos) or (
+        view == text.MONITORING
+    )
+    if charts == 0 and not chartless:
         problems.append("drew no chart")
     notes = [f"warning: {e.value}" for e in at.warning]
+    notes += [f"info: {v}" for v in infos if v == text.NOTE_EXPLAIN_POST]
     return PageCheck(view, t, seconds, charts, problems, notes)
 
 
@@ -146,6 +157,9 @@ def run(
     for label, t in named.items():
         for view in app.PAGES:
             report(check_page(view, t), f"{label} ({iso_utc(t)})")
+    if snapshot_info(archive.source) is None:  # the live API: the Monitoring page too
+        t = Grid.from_meta(meta).last_moment
+        report(check_page(text.MONITORING, t), "now (the moment does not apply)")
     failed = [c for c in checks if not c.ok]
     out(f"{len(checks) - len(failed)}/{len(checks)} page runs ok, {len(failed)} failed")
     return checks

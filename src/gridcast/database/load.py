@@ -333,3 +333,108 @@ def upsert_generation(conn: Connection, df: pd.DataFrame, ingestion_run_id: int)
         ("region_id", "interval_end", "kind"),
         ingestion_run_id,
     )
+
+
+# --- M7: the as-received layer (insert only) -----------------------------------------------
+
+
+class StoredRowConflict(RuntimeError):
+    """A row to store differs from the row already stored under the same key (M7 §2.2: rows
+    of the as-received layer are never overwritten; a later fetch goes to a fetch log)."""
+
+    def __init__(self, table: str, n: int, examples: list[dict[str, Any]]) -> None:
+        super().__init__(
+            f"{n} row(s) differ from those already stored in {table}, e.g. {examples[:3]}"
+        )
+        self.table = table
+        self.n = n
+        self.examples = examples
+
+
+def insert_new(
+    conn: Connection,
+    table: str,
+    df: pd.DataFrame,
+    columns: Sequence[str],
+    key: Sequence[str],
+    ingestion_run_id: int,
+) -> tuple[int, int]:
+    """Insert the rows of ``df`` whose key is not stored yet; never change a stored row.
+
+    A row whose key is already stored must equal the stored row in every column (missing
+    equal to missing), otherwise :class:`StoredRowConflict` is raised and nothing is
+    inserted. Returns ``(inserted, already stored and equal)``. ``table`` and the column
+    names are module constants, never user input.
+    """
+    if df.empty:
+        return 0, 0
+    if df.duplicated(list(key)).any():
+        raise ValueError(f"duplicate keys in the rows for {table}")
+    stage = f"stage_new_{table}"
+    conn.execute(
+        text(f"CREATE TEMP TABLE {stage} (LIKE {table} INCLUDING DEFAULTS) ON COMMIT DROP")
+    )
+    cols = ", ".join(columns)
+    driver_conn = conn.connection.driver_connection
+    assert driver_conn is not None
+    with (
+        driver_conn.cursor() as cur,
+        cur.copy(f"COPY {stage} ({cols}) FROM STDIN") as copy,
+    ):
+        for row in _rows(df, columns):
+            copy.write_row(row)
+    on = " AND ".join(f"t.{k} = s.{k}" for k in key)
+    values = [c for c in columns if c not in key]
+    differ = " OR ".join(f"t.{c} IS DISTINCT FROM s.{c}" for c in values) or "false"
+    conflicts = conn.execute(
+        text(
+            f"SELECT {', '.join(f's.{k}' for k in key)} FROM {stage} s "
+            f"JOIN {table} t ON {on} WHERE {differ} ORDER BY {', '.join(f's.{k}' for k in key)}"
+        )
+    ).all()
+    if conflicts:
+        examples = [dict(zip(key, (str(v) for v in r), strict=True)) for r in conflicts[:20]]
+        raise StoredRowConflict(table, len(conflicts), examples)
+    same = conn.execute(text(f"SELECT count(*) FROM {stage} s JOIN {table} t ON {on}")).scalar_one()
+    inserted = conn.execute(
+        text(
+            f"""
+            INSERT INTO {table} ({cols}, ingestion_run_id)
+            SELECT {cols}, :run_id FROM {stage}
+            ON CONFLICT ({", ".join(key)}) DO NOTHING
+            """
+        ),
+        {"run_id": ingestion_run_id},
+    ).rowcount
+    conn.execute(text(f"DROP TABLE IF EXISTS {stage}"))
+    return int(inserted), int(same)
+
+
+def append_rows(
+    conn: Connection, table: str, df: pd.DataFrame, columns: Sequence[str], ingestion_run_id: int
+) -> int:
+    """COPY ``df[columns]`` into ``table`` as new rows of one ingestion run (M7's fetch logs,
+    whose key includes the run, so every row of a fetch is new). Returns the rows added."""
+    if df.empty:
+        return 0
+    stage = f"stage_append_{table}"
+    cols = ", ".join(columns)
+    # only the columns written, without the table's constraints (its NOT NULL run id is set
+    # on the final insert)
+    conn.execute(
+        text(f"CREATE TEMP TABLE {stage} ON COMMIT DROP AS SELECT {cols} FROM {table} WITH NO DATA")
+    )
+    driver_conn = conn.connection.driver_connection
+    assert driver_conn is not None
+    with (
+        driver_conn.cursor() as cur,
+        cur.copy(f"COPY {stage} ({cols}) FROM STDIN") as copy,
+    ):
+        for row in _rows(df, columns):
+            copy.write_row(row)
+    added = conn.execute(
+        text(f"INSERT INTO {table} ({cols}, ingestion_run_id) SELECT {cols}, :run_id FROM {stage}"),
+        {"run_id": ingestion_run_id},
+    ).rowcount
+    conn.execute(text(f"DROP TABLE IF EXISTS {stage}"))
+    return int(added)

@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Final
 
 WINDOW: Final = {"start": "2025-10-01T00:00:00Z", "end": "2025-11-01T00:00:00Z"}
+THREE_DAYS: Final = {"start": "2025-10-01T00:00:00Z", "end": "2025-10-04T00:00:00Z"}
 
 INVALID_INPUTS: Final[tuple[tuple[str, dict[str, str], str], ...]] = (
     ("/v1/forecasts/demand", {}, "issue_time: Field required"),
@@ -38,6 +39,17 @@ INVALID_INPUTS: Final[tuple[tuple[str, dict[str, str], str], ...]] = (
     ),
     ("/v1/forecasts/demand/explain", {"issue_time": "2025-10-01T00:00:00Z", "lead": "0"}, "lead"),
     ("/v1/forecasts/demand/explain", {"issue_time": "2025-10-01T00:00:00Z", "lead": "x"}, "lead"),
+    ("/v1/monitor/cycles", {**WINDOW}, "at most 7 days"),
+    ("/v1/monitor/cycles", {"start": WINDOW["end"], "end": WINDOW["start"]}, "after start"),
+    ("/v1/monitor/ticks", THREE_DAYS, "at most 2 days"),
+    ("/v1/monitor/ticks", {"end": "yesterday"}, "ISO 8601"),
+    (
+        "/v1/monitor/alarms",
+        {"start": "2025-10-01T00:00:00Z", "end": "2026-02-01T00:00:00Z"},
+        "at most 92 days",
+    ),
+    ("/v1/monitor/days", {"start": WINDOW["end"], "end": WINDOW["start"]}, "after start"),
+    ("/v1/monitor/days", {"start": "2025-10-01"}, "offset"),
     ("/v1/anomalies/0", {}, "event_id"),
     ("/v1/anomalies/abc", {}, "event_id"),
     ("/v1/anomalies/99999999999999999999", {}, "event_id"),
@@ -57,6 +69,14 @@ SEARCH_PARAMETERS: Final[tuple[tuple[str, str], ...]] = (
     ("/v1/forecasts/demand/recompute", "issue_time"),
     ("/v1/forecasts/demand/explain", "issue_time"),
     ("/v1/forecasts/demand/explain", "lead"),
+    ("/v1/monitor/cycles", "start"),
+    ("/v1/monitor/cycles", "end"),
+    ("/v1/monitor/ticks", "start"),
+    ("/v1/monitor/status", "region"),
+    ("/v1/monitor/alarms", "start"),
+    ("/v1/monitor/alarms", "end"),
+    ("/v1/monitor/days", "start"),
+    ("/v1/monitor/days", "end"),
 )
 
 SEARCH_LITERALS: Final[tuple[str, ...]] = (

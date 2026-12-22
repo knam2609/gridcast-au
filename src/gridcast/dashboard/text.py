@@ -18,6 +18,7 @@ ANOMALIES = "anomalies"
 EXPLAIN = "explain"
 EVOLUTION = "evolution"
 VIEWS = (FORECAST, ANOMALIES, EXPLAIN, EVOLUTION)
+MONITORING = "monitoring"  # live only (M7): not a replay view, never in a snapshot
 
 DEV_TWICE = "dev_forecasts_looked_at_twice"
 
@@ -57,6 +58,25 @@ NOTE_HINDSIGHT = (
     "evidence published later ('retrospective'). Switch it off to see only what was known "
     "at t."
 )
+NOTE_EXPLAIN_POST = (
+    "Explanations are served for development and holdout forecasts only. Live (post-holdout) "
+    "forecasts are made by the live retrains, which the API does not load; their events get "
+    "M4's evidence at the judgment."
+)
+NOTE_MONITOR_NOW = (
+    "The live worker now, read from the API on every run; the moment t in the sidebar does "
+    "not apply here."
+)
+NOTE_MONITOR_DAILY = (
+    "Operational monitoring, one value per complete NEM day. The limits come from the "
+    "development and holdout periods and were fixed before go-live. These numbers do not "
+    "judge the forecasts: the post-holdout criteria are evaluated once, at the end of the "
+    "period."
+)
+NOTE_MONITOR_SNAPSHOT = (
+    "Monitoring needs the live API: the public snapshot is a fixed archive and records no "
+    "worker activity."
+)
 UNEXPECTED = "This view could not be drawn because of an unexpected error. It has been logged."
 
 NOTES: dict[str, tuple[str, ...]] = {
@@ -66,7 +86,7 @@ NOTES: dict[str, tuple[str, ...]] = {
     EVOLUTION: (NOTE_SCORECARD,),
 }
 
-SPLIT_NAMES = {"dev": "development", "holdout": "holdout"}
+SPLIT_NAMES = {"dev": "development", "holdout": "holdout", "post": "live (post-holdout)"}
 
 ACTUAL_KNOWN = "Actual (to t)"
 ACTUAL_LATER = "Actual (after t, hindsight)"
@@ -142,3 +162,18 @@ def snapshot_note(info: Mapping[str, Any]) -> str:
         f"({int(info['requests']):,} responses). A recording, not a service: nothing is "
         "recomputed."
     )
+
+
+def age_text(now: dt.datetime, then: dt.datetime) -> str:
+    """How long before ``now`` ``then`` was, in whole minutes: '4 min', '2 h 05 min',
+    '3 d 4 h' ('in 5 min' for a time after ``now``)."""
+    minutes = int((now - then).total_seconds() // 60)
+    ahead = minutes < 0
+    minutes = abs(minutes)
+    if minutes < 60:
+        out = f"{minutes} min"
+    elif minutes < 24 * 60:
+        out = f"{minutes // 60} h {minutes % 60:02d} min"
+    else:
+        out = f"{minutes // (24 * 60)} d {minutes % (24 * 60) // 60} h"
+    return f"in {out}" if ahead else f"{out} ago"

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated
+import json
+import time
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 from tabulate import tabulate
@@ -12,6 +14,7 @@ from gridcast.config import get_settings, load_config, load_market_limits
 from gridcast.logs import configure_logging, get_logger
 
 if TYPE_CHECKING:
+    from gridcast.config import AppConfig
     from gridcast.ingestion.daily import MatchCheck
 
 app = typer.Typer(
@@ -326,6 +329,665 @@ def ingest_generation(
         )
     )
     typer.echo(f"check written to {daily.report_path}")
+
+
+# --- M7: the as-received and official layers (docs/plans/m7_plan.md §2.2) ------------------
+
+
+@app.command("ingest-received")
+def ingest_received(
+    regions: RegionsOpt = None,
+    skip_weather: Annotated[
+        bool, typer.Option("--skip-weather", help="Market and supply rows only")
+    ] = False,
+) -> None:
+    """M7 backfill: store the as-received rows not stored yet, from the layer's start to now.
+
+    Market and supply rows from NEMWeb's daily archive, then its current reports; GFS runs
+    a day old under the backfill rule (run_init + 8 h); ERA5's complete new hours. Stored
+    rows are never changed: a row that differs from the stored one fails the load.
+    """
+    import datetime as dt
+
+    import pandas as pd
+
+    from gridcast.database.engine import get_engine
+    from gridcast.ingestion.nemweb import NemwebClient
+    from gridcast.ingestion.open_meteo import OpenMeteoClient
+    from gridcast.live import dispatch, weather, worker
+
+    cfg = load_config()
+    engine = get_engine()
+    region_ids = _regions(regions)
+    lock = worker.WorkerLock(engine)
+    if not lock.acquire():
+        typer.echo(
+            "REFUSED: a live worker holds this database; its feeds store these rows", err=True
+        )
+        raise typer.Exit(code=1)
+    try:
+        rows: list[list[object]] = []
+        with NemwebClient(cfg.sources.mmsdm, cfg.data_path(cfg.paths.raw_dir)) as nemweb:
+            for b in dispatch.ingest_archive_gaps(engine, cfg, region_ids, nemweb):
+                rows.append([b.source, b.dataset, f"{b.period_month:%Y-%m}", b.inserted])
+            for b in dispatch.ingest_current(engine, cfg, region_ids, nemweb):
+                rows.append([b.source, b.dataset, f"{b.period_month:%Y-%m}", b.inserted])
+        if not skip_weather:
+            now = pd.Timestamp.now(tz="UTC")
+            with OpenMeteoClient(cfg.weather.open_meteo, cfg.data_path(cfg.paths.raw_dir)) as om:
+                for w in weather.backfill_gfs(engine, cfg, om, now=now):
+                    runs = f"{min(w.runs):%Y-%m-%d %HZ} → {max(w.runs):%Y-%m-%d %HZ}"
+                    rows.append([w.source, f"{w.dataset} ({runs})", "", w.inserted])
+                era5 = weather.ingest_era5(engine, cfg, om, today=dt.datetime.now(dt.UTC).date())
+                if era5 is not None:
+                    rows.append([era5.source, era5.dataset, "", era5.inserted])
+    finally:
+        lock.release()
+    if not rows:
+        typer.echo("nothing new to store")
+        return
+    typer.echo(
+        tabulate(rows, headers=["source", "dataset", "NEM month", "rows stored"], tablefmt="github")
+    )
+
+
+@app.command("refetch-era5")
+def refetch_era5_cmd(
+    first: Annotated[str, typer.Option("--first", help="First hour, ISO UTC")],
+    last: Annotated[str, typer.Option("--last", help="Last hour, ISO UTC")],
+) -> None:
+    """M7: fetch stored ERA5 hours again into the fetch log and count the revised ones."""
+    import pandas as pd
+
+    from gridcast.database.engine import get_engine
+    from gridcast.ingestion.open_meteo import OpenMeteoClient
+    from gridcast.live import weather
+
+    cfg = load_config()
+    lo, hi = pd.Timestamp(first), pd.Timestamp(last)
+    if lo.tzinfo is None or hi.tzinfo is None:
+        raise typer.BadParameter("--first and --last need a time zone (e.g. Z)")
+    with OpenMeteoClient(cfg.weather.open_meteo, cfg.data_path(cfg.paths.raw_dir)) as om:
+        load = weather.refetch_era5(
+            get_engine(),
+            cfg,
+            om,
+            lo.tz_convert("UTC"),
+            hi.tz_convert("UTC"),
+            "refetch",
+            weather.SOURCE_BACKFILL,
+        )
+    typer.echo(
+        f"ERA5 {first} → {last}: {load.rows} values fetched (ingestion run {load.run_id}), "
+        f"{load.differing} differ from the stored rows"
+    )
+
+
+@app.command("ingest-official")
+def ingest_official(
+    month: Annotated[list[str], typer.Option("--month", help="Post-holdout month YYYY-MM")],
+    regions: RegionsOpt = None,
+) -> None:
+    """M7: load published MMSDM months after the holdout into the official tables."""
+    from gridcast.database.engine import get_engine
+    from gridcast.ingestion.nemweb import NemwebClient
+    from gridcast.ingestion.pipeline import parse_month_arg
+    from gridcast.live.official import ingest_official_month
+
+    cfg = load_config()
+    engine = get_engine()
+    rows = []
+    with NemwebClient(cfg.sources.mmsdm, cfg.data_path(cfg.paths.raw_dir)) as nemweb:
+        for m in month:
+            for r in ingest_official_month(
+                engine, cfg, nemweb, parse_month_arg(m), _regions(regions)
+            ):
+                rows.append([f"{r.period:%Y-%m}", r.table, r.rows, r.inserted, r.already_stored])
+    typer.echo(
+        tabulate(
+            rows,
+            headers=["month", "table", "rows", "stored", "already stored"],
+            tablefmt="github",
+        )
+    )
+
+
+@app.command("dq-received")
+def dq_received(regions: RegionsOpt = None) -> None:
+    """M7: data-quality checks of the as-received layer (stored in dq_results)."""
+    import datetime as dt
+
+    from gridcast.database.engine import get_engine
+    from gridcast.validation.checks import run_received_checks
+
+    cfg = load_config()
+    results = run_received_checks(
+        get_engine(),
+        cfg,
+        load_market_limits(cfg),
+        _regions(regions),
+        dt.datetime.now(dt.UTC).date(),
+    )
+    table = [[r.check_name, r.region_id or "-", r.status.upper(), r.n_violations] for r in results]
+    typer.echo(
+        tabulate(table, headers=["check", "region", "status", "violations"], tablefmt="github")
+    )
+    if any(r.status == "fail" for r in results):
+        raise typer.Exit(code=1)
+
+
+def _live_preflight(cfg: AppConfig) -> str:
+    """The frozen recipes and a clean tree; returns the commit recorded with the fits."""
+    from gridcast.anomalies.recipe import recipe_config_hash
+    from gridcast.forecasting.ml_backtest import ml_config_hash
+    from gridcast.intervals.freeze import freeze_state
+
+    state = freeze_state(cfg)
+    problems = list(state.problems)
+    if ml_config_hash(cfg) != cfg.backtest.frozen_ml_config_hash:
+        problems.append(f"ML config hash {ml_config_hash(cfg)} is not the frozen one")
+    if (v2 := recipe_config_hash(cfg, 2)) != cfg.anomalies_v2.frozen_config_hash:
+        problems.append(f"anomaly v2 config hash {v2} is not the frozen one")
+    if state.sha is None:
+        problems.append("not a git checkout (the fit's commit cannot be recorded)")
+    elif state.dirty:
+        problems.append("the working tree has uncommitted changes")
+    if problems:
+        typer.echo("REFUSED: " + "; ".join(problems), err=True)
+        raise typer.Exit(code=1)
+    return str(state.sha)
+
+
+def _print_outcome(outcome: Any) -> None:
+    for name, check in outcome.checks.items():
+        verdict = "PASS" if check["passed"] else "FAIL"
+        detail = {k: v for k, v in check.items() if k not in ("passed", "mismatches")}
+        typer.echo(f"  {name}: {verdict} {json.dumps(detail, default=str)}")
+        for m in check.get("mismatches", []):
+            typer.echo(f"    - {m}")
+    typer.echo(
+        f"stored: batch {outcome.batch_id}, retrain {outcome.label}, model_runs "
+        f"{', '.join(map(str, outcome.run_ids))}; seconds "
+        + ", ".join(f"{k} {v:.0f}" for k, v in outcome.seconds.items())
+    )
+
+
+@app.command("live-continuity")
+def live_continuity(region: Annotated[str, typer.Option(help="Region id")] = "VIC1") -> None:
+    """M7 step 3 (O2): refit the 2026-08-01 retrain (C, then QR) and compare it with the
+    stored holdout outputs exactly; stored as the live model batch, once."""
+    from gridcast.database.engine import get_engine
+    from gridcast.features.inputs import load_context, load_feature_builder
+    from gridcast.live.continuation import ContinuationRefused, live_batches, run_continuity
+
+    cfg = load_config()
+    sha = _live_preflight(cfg)
+    engine = get_engine()
+    if live_batches(engine, region):
+        typer.echo("REFUSED: a live model batch is already stored", err=True)
+        raise typer.Exit(code=1)
+    ctx = load_context(engine, cfg, region)
+    builder = load_feature_builder(engine, cfg, region, ctx=ctx)
+    try:
+        outcome = run_continuity(engine, cfg, region, builder, sha)
+    except ContinuationRefused as exc:
+        typer.echo(f"REFUSED: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"O2, the 2026-08-01 refit: {'PASS' if outcome.passed else 'FAIL'}")
+    _print_outcome(outcome)
+    if not outcome.passed:
+        raise typer.Exit(code=1)
+
+
+@app.command("live-continuity-streams")
+def live_continuity_streams(
+    region: Annotated[str, typer.Option(help="Region id")] = "VIC1",
+) -> None:
+    """M7 step 3 (O2): the continuous CQR (through the live driver) and v2 runs to 30 Sep
+    2026, compared exactly with the stored holdout outputs; stored in the live model batch,
+    with each CQR level's state at the holdout's last issue time."""
+    from gridcast.database.engine import get_engine
+    from gridcast.live.continuation import ContinuationRefused
+    from gridcast.live.streams import run_stream_continuity
+
+    cfg = load_config()
+    sha = _live_preflight(cfg)
+    try:
+        outcome = run_stream_continuity(get_engine(), cfg, region, sha)
+    except ContinuationRefused as exc:
+        typer.echo(f"REFUSED: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"O2, the continuous CQR and v2 runs: {'PASS' if outcome.passed else 'FAIL'}")
+    _print_outcome(outcome)
+    if not outcome.passed:
+        raise typer.Exit(code=1)
+
+
+@app.command("live-retrain")
+def live_retrain(
+    day: Annotated[str, typer.Argument(help="Retrain NEM date, e.g. 2026-11-01")],
+    region: Annotated[str, typer.Option(help="Region id")] = "VIC1",
+) -> None:
+    """M7: fit a scheduled retrain (C, then QR) on the as-received layer, once ERA5 covers
+    its cutoff, and add it to the live model batch."""
+    from gridcast.database.engine import get_engine
+    from gridcast.features.inputs import load_context, load_feature_builder
+    from gridcast.live.continuation import ContinuationRefused, continuity_batch, run_retrain
+
+    cfg = load_config()
+    sha = _live_preflight(cfg)
+    engine = get_engine()
+    try:
+        continuity_batch(engine, region)
+    except ContinuationRefused as exc:
+        typer.echo(f"REFUSED: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    ctx = load_context(engine, cfg, region)
+    builder = load_feature_builder(engine, cfg, region, ctx=ctx)
+    try:
+        outcome = run_retrain(engine, cfg, region, builder, day, sha)
+    except ContinuationRefused as exc:
+        typer.echo(f"REFUSED: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"retrain {day}: {'stored' if outcome.passed else 'stored, with a FAILED check'}")
+    _print_outcome(outcome)
+    if not outcome.passed:
+        raise typer.Exit(code=1)
+
+
+@app.command("live-worker")
+def live_worker(
+    mode: Annotated[
+        str, typer.Option(help="feeds: the feeds only (until go-live); full: feeds and cycles")
+    ] = "feeds",
+    once: Annotated[bool, typer.Option("--once", help="Run one tick, then exit")] = False,
+    allow_dirty: Annotated[
+        bool, typer.Option("--allow-dirty", help="Trials only: run from a dirty tree")
+    ] = False,
+    regions: RegionsOpt = None,
+) -> None:
+    """M7 step 4: the live worker (launchd runs it from the worktree; plan §2.1).
+
+    One tick every 5 minutes, recorded in live_ticks. Until go-live it runs the feeds only
+    and publishes nothing. Refuses a dirty tree, and a second worker on the same database.
+    """
+    import signal
+
+    from gridcast.database.engine import get_engine
+    from gridcast.ingestion.nemweb import NemwebClient
+    from gridcast.ingestion.open_meteo import OpenMeteoClient
+    from gridcast.intervals.freeze import freeze_state
+    from gridcast.live import worker
+    from gridcast.live.monitor import Monitor
+
+    if mode not in ("feeds", "full"):
+        typer.echo("REFUSED: --mode is feeds or full", err=True)
+        raise typer.Exit(code=1)
+    cfg = load_config()
+    state = freeze_state(cfg)
+    if state.sha is None or (state.dirty and not allow_dirty):
+        typer.echo("REFUSED: run from a clean git checkout (the worktree)", err=True)
+        raise typer.Exit(code=1)
+    sha = f"{state.sha}{'+dirty' if state.dirty else ''}"
+    engine = get_engine()
+    lock = worker.WorkerLock(engine)
+    stopping: list[int] = []
+
+    def _stop(signum: int, _frame: object) -> None:
+        stopping.append(signum)
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    while True:  # the database may be starting (Docker after a reboot): wait for it
+        try:
+            got = lock.acquire()
+            break
+        except Exception as exc:
+            if stopping:
+                raise typer.Exit(code=0) from exc
+            typer.echo(f"database not reachable ({type(exc).__name__}); retrying in 60 s", err=True)
+            time.sleep(60)
+    if not got:
+        typer.echo("REFUSED: another live worker holds the lock", err=True)
+        raise typer.Exit(code=1)
+    try:
+        with (
+            NemwebClient(cfg.sources.mmsdm, cfg.data_path(cfg.paths.raw_dir)) as nemweb,
+            OpenMeteoClient(cfg.weather.open_meteo, cfg.data_path(cfg.paths.raw_dir)) as om,
+        ):
+            feeds = worker.Feeds(engine, cfg, _regions(regions), nemweb, om)
+            rs = _regions(regions)
+            suffix = {r: (f"_{r}" if len(rs) > 1 else "") for r in rs}
+            cycles: list[worker.CycleStep] = []
+            if mode == "full":
+                from gridcast.live.publisher import Publisher
+                from gridcast.live.retrains import Retrainer
+
+                cycles = [Publisher(engine, cfg, r, sha, f"cycle{suffix[r]}") for r in rs]
+                cycles += [Retrainer(engine, cfg, r, name=f"retrain{suffix[r]}") for r in rs]
+            monitors = [Monitor(engine, cfg, r, sha, name=f"monitor{suffix[r]}") for r in rs]
+            typer.echo(f"live worker: mode {mode}, commit {sha}")
+            worker.run_worker(
+                engine,
+                cfg,
+                feeds,
+                "full" if mode == "full" else "feeds",
+                sha,
+                max_ticks=1 if once else None,
+                stop=lambda: bool(stopping),
+                cycles=cycles,
+                monitors=monitors,
+            )
+    finally:
+        lock.release()
+
+
+@app.command("live-backfill")
+def live_backfill(
+    region: Annotated[str, typer.Option(help="Region")] = "VIC1",
+    until: Annotated[
+        str | None, typer.Option(help="Last issue time, UTC (a trial); default the newest")
+    ] = None,
+) -> None:
+    """M7: publish the post split from live.start to the newest stored interval, once.
+
+    Run at go-live from the go-live commit (m7_plan.md §4, step 6). Refused once complete;
+    resumed if interrupted (the CQR states caught up against the published rows first).
+    """
+    import pandas as pd
+
+    from gridcast.database.engine import get_engine
+    from gridcast.live.anomalies import V2Refused
+    from gridcast.live.backfill import run_backfill
+    from gridcast.live.cycle import CycleRefused
+
+    cfg = load_config()
+    sha = _live_preflight(cfg)
+    end = pd.Timestamp(until, tz="UTC") if until else None
+    try:
+        out = run_backfill(get_engine(), cfg, region, sha, until=end)
+    except (CycleRefused, V2Refused) as exc:
+        typer.echo(f"REFUSED: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if out.sample is not None:
+        typer.echo(
+            f"sample check: PASS ({len(out.sample['issue_times'])} issue times, "
+            f"{out.sample['values']:,} values, none differ)"
+        )
+    if out.v2_sample is not None:
+        typer.echo(
+            f"v2 sample check: PASS ({out.v2_sample['issue_times']} cut runs, "
+            f"{out.v2_sample['compared']:,} values and {out.v2_sample['events']} closed events, "
+            "none differ)"
+        )
+    typer.echo(
+        f"published {out.published} issue times ({out.first} to {out.last}; caught up "
+        f"{out.caught_up}); v2 events {out.events} published, {out.open_events} open; "
+        f"retrains {', '.join(out.retrains)}; post runs "
+        + ", ".join(f"{k} {v}" for k, v in out.runs.items())
+        + "; seconds "
+        + ", ".join(f"{k} {v:.0f}" for k, v in out.seconds.items())
+    )
+
+
+@app.command("live-cycle-check")
+def live_cycle_check(
+    region: Annotated[str, typer.Option(help="Region")] = "VIC1",
+    issue_times: Annotated[int, typer.Option(help="The holdout's last issue times")] = 48,
+) -> None:
+    """M7 step 4b: the cycle code reproduces the holdout's last day (read only).
+
+    C, the sorted QR quantiles, the served mask, the known actuals, the price baselines and
+    the CQR bounds, each bit for bit against its stored run; the result is written as JSON
+    under the data root (``live/cycle_check.json``) with the commit it ran at.
+    """
+    from gridcast.database.engine import get_engine
+    from gridcast.live.cycle_check import run_cycle_check
+
+    cfg = load_config()
+    sha = _live_preflight(cfg)
+    result = run_cycle_check(get_engine(), cfg, region, issue_times)
+    record = {"commit": sha, "region": region, **result.as_dict()}
+    out = cfg.data_root() / "live" / "cycle_check.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(record, indent=2, default=str) + "\n")
+    for name, c in result.comparisons.items():
+        verdict = "PASS" if c.passed else "FAIL"
+        typer.echo(f"  {name}: {verdict} ({c.compared:,} values, {c.differ:,} differ)")
+        for note in c.notes:
+            typer.echo(f"    - {note}")
+    typer.echo(
+        f"{'PASS' if result.passed else 'FAIL'}: {len(result.issue_times)} issue times "
+        f"{result.issue_times[0]} to {result.issue_times[-1]}, retrains "
+        f"{', '.join(sorted(set(result.retrains)))}; seconds "
+        + ", ".join(f"{k} {v:.0f}" for k, v in result.seconds.items())
+        + f"; written to {out.relative_to(cfg.data_root())}"
+    )
+    if not result.passed:
+        raise typer.Exit(code=1)
+
+
+@app.command("monitor-limits")
+def monitor_limits(region: Annotated[str, typer.Option(help="Region id")] = "VIC1") -> None:
+    """M7 step 5: recompute the alarm limits taken from the development and holdout outputs
+    and compare them with the config (read-only); fails if one differs."""
+    from gridcast.database.engine import get_engine
+    from gridcast.live import metrics
+
+    cfg = load_config()
+    computed = metrics.compute_limits(cfg, metrics.history(get_engine(), cfg, region))
+    held = metrics.configured_limits(cfg)
+    typer.echo(json.dumps(computed, indent=2))
+    if computed != held:
+        typer.echo(f"DIFFERS from configs/base.yaml: {json.dumps(held)}", err=True)
+        raise typer.Exit(1)
+    typer.echo("equal to configs/base.yaml")
+
+
+@app.command("monitor-notify")
+def monitor_notify(region: Annotated[str, typer.Option(help="Region id")] = "VIC1") -> None:
+    """M7 step 5: one pass of the host watcher (launchd runs it every minute): raise
+    worker_silent, and send a macOS notification for each alarm opened or closed."""
+    from pathlib import Path
+
+    import pandas as pd
+    from sqlalchemy import create_engine
+
+    from gridcast.live.notify import notify_pass
+
+    engine = create_engine(
+        get_settings().database_url,
+        connect_args={"options": "-c timezone=UTC", "connect_timeout": 10},
+    )
+    now = pd.Timestamp.now(tz="UTC")
+    state = Path.home() / "Library" / "Application Support" / "gridcast" / "monitor_notify.json"
+    silent = load_config().live.monitor.worker_silent_minutes
+    got = notify_pass(engine, region, silent, state, now)
+    if got.sent or got.failed or not got.reachable:  # a quiet pass leaves no line in the log
+        reach = "reachable" if got.reachable else "UNREACHABLE"
+        typer.echo(
+            f"{now:%Y-%m-%dT%H:%M:%SZ} database {reach}, sent {got.sent}, failed {got.failed}"
+        )
+    if got.failed:
+        raise typer.Exit(1)
+
+
+@app.command("monitor-status")
+def monitor_status(region: Annotated[str, typer.Option(help="Region id")] = "VIC1") -> None:
+    """M7 step 5: the open alarms, those closed in the last 7 days, the last cycles and the
+    feeds' ages (read-only)."""
+    import pandas as pd
+    from sqlalchemy import text
+
+    from gridcast.database.engine import get_engine
+    from gridcast.live import worker
+
+    cfg, engine, now = load_config(), get_engine(), pd.Timestamp.now(tz="UTC")
+
+    def when(value: Any) -> str:
+        return "" if value is None else f"{pd.Timestamp(value).tz_convert('UTC'):%Y-%m-%d %H:%M}"
+
+    with engine.connect() as conn:
+        alarms = conn.execute(
+            text(
+                "SELECT kind, subject, opened_at, closed_at, notify, notified_open_at, detail "
+                "FROM monitor_alarms WHERE region_id = :r AND (closed_at IS NULL OR "
+                "closed_at > :since) ORDER BY closed_at IS NOT NULL, opened_at DESC"
+            ),
+            {"r": region, "since": (now - pd.Timedelta(days=7)).to_pydatetime()},
+        ).all()
+        cycles = conn.execute(
+            text(
+                "SELECT issue_time, kind, retrain, finished_at FROM live_cycles "
+                "WHERE region_id = :r ORDER BY issue_time DESC LIMIT 6"
+            ),
+            {"r": region},
+        ).all()
+    for title, part in (
+        ("Open alarms", [a for a in alarms if a.closed_at is None]),
+        ("Closed in the last 7 days", [a for a in alarms if a.closed_at is not None]),
+    ):
+        typer.echo(f"{title}: {len(part) or 'none'}")
+        if part:
+            rows = [
+                [
+                    a.kind + (f" ({a.subject})" if a.subject else ""),
+                    when(a.opened_at),
+                    when(a.closed_at),
+                    when(a.notified_open_at) if a.notify else "never notified",
+                    json.dumps(a.detail)[:80],
+                ]
+                for a in part
+            ]
+            heads = ["alarm", "opened (UTC)", "closed", "notified", "detail"]
+            typer.echo(tabulate(rows, headers=heads, tablefmt="github"))
+    typer.echo(f"Last cycles: {'none' if not cycles else ''}")
+    if cycles:
+        rows = [
+            [
+                when(c.issue_time),
+                c.kind,
+                str(c.retrain),
+                f"{(c.finished_at - c.issue_time).total_seconds() / 60:.1f} min",
+            ]
+            for c in cycles
+        ]
+        heads = ["issue time (UTC)", "kind", "retrain", "published after"]
+        typer.echo(tabulate(rows, headers=heads, tablefmt="github"))
+    typer.echo(json.dumps(worker.feed_ages(engine, cfg, now), indent=2))
+
+
+@app.command("monitor-selftest")
+def monitor_selftest(
+    allow_dirty: Annotated[
+        bool,
+        typer.Option("--allow-dirty", help="Trials only: run from a dirty tree, store nothing"),
+    ] = False,
+) -> None:
+    """M7 step 5 (criterion O5): inject each alarm's fault on throwaway databases, replay a
+    clean 72 hours, send one real test notification, and store the result."""
+    import os
+
+    import pandas as pd
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import URL, make_url
+
+    from gridcast.config import PROJECT_ROOT
+    from gridcast.intervals.freeze import freeze_state
+    from gridcast.live.selftest import run_selftest
+
+    cfg = load_config()
+    state = freeze_state(cfg)
+    if state.sha is None or (state.dirty and not allow_dirty):
+        typer.echo("REFUSED: run from a clean git checkout", err=True)
+        raise typer.Exit(code=1)
+
+    def migrate(url: URL) -> None:
+        before = os.environ.get("GRIDCAST_DATABASE_URL")
+        os.environ["GRIDCAST_DATABASE_URL"] = url.render_as_string(hide_password=False)
+        try:
+            command.upgrade(Config(str(PROJECT_ROOT / "alembic.ini")), "head")
+        finally:
+            if before is None:
+                del os.environ["GRIDCAST_DATABASE_URL"]
+            else:
+                os.environ["GRIDCAST_DATABASE_URL"] = before
+
+    now = pd.Timestamp.now(tz="UTC")
+    result = run_selftest(cfg, make_url(get_settings().database_url), migrate)
+    rows = [
+        [
+            "pass" if o["passed"] else "FAIL",
+            o["scenario"],
+            o["alarm"],
+            "" if o["delay_seconds"] is None else f"{o['delay_seconds']:.0f}",
+            "" if o["limit_seconds"] is None else f"{o['limit_seconds']:.0f}",
+            "yes" if o["closed"] else "",
+        ]
+        for o in result["outcomes"]
+    ]
+    heads = ["", "fault", "alarm", "opened after (s)", "limit (s)", "closed"]
+    typer.echo(tabulate(rows, headers=heads, tablefmt="github"))
+    if state.dirty:
+        typer.echo("dirty tree: not stored")
+    else:
+        out = cfg.data_root() / "live" / "selftest" / f"{now:%Y%m%dT%H%M%SZ}_{state.sha[:7]}.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(
+            json.dumps({"run_at": now.isoformat(), "git_sha": state.sha, **result}, indent=2) + "\n"
+        )
+        typer.echo(f"stored: {out}")
+    typer.echo(f"O5: {'PASS' if result['passed'] else 'FAIL'} ({result['seconds']} s)")
+    if not result["passed"]:
+        raise typer.Exit(1)
+
+
+@app.command("live-status")
+def live_status(
+    ticks: Annotated[int, typer.Option(help="How many recent ticks to show")] = 12,
+) -> None:
+    """M7: the worker's recent ticks and the age of each feed."""
+    import pandas as pd
+
+    from gridcast.database.engine import get_engine
+    from gridcast.live import worker
+
+    cfg = load_config()
+    engine = get_engine()
+    now = pd.Timestamp.now(tz="UTC")
+    rows = []
+    for t in worker.recent_ticks(engine, ticks):
+        failed = [s["name"] for s in t["steps"] if not s["ok"]]
+        stored = []
+        for s in t["steps"]:
+            ins = s.get("detail", {}).get("inserted")
+            n = sum(ins.values()) if isinstance(ins, dict) else ins
+            if n:
+                stored.append(f"{s['name']} {n}")
+        secs = (t["finished_at"] - t["started_at"]).total_seconds()
+        rows.append(
+            [
+                t["tick_id"],
+                f"{pd.Timestamp(t['started_at']).tz_convert('UTC'):%Y-%m-%d %H:%M:%S}",
+                t["mode"],
+                (t["git_sha"] or "")[:7],
+                f"{secs:.1f}",
+                "ok" if t["ok"] else "FAILED: " + ", ".join(failed),
+                "; ".join(stored),
+            ]
+        )
+    if rows:
+        typer.echo(
+            tabulate(
+                rows,
+                headers=["tick", "started (UTC)", "mode", "commit", "s", "outcome", "rows stored"],
+                tablefmt="github",
+            )
+        )
+    else:
+        typer.echo("no ticks recorded yet")
+    typer.echo(json.dumps(worker.feed_ages(engine, cfg, now), indent=2))
 
 
 @app.command()

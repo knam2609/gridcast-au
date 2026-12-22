@@ -1,4 +1,5 @@
-"""Plotly figures and table columns of the four views: API responses in, figures out (pure).
+"""Plotly figures and table columns of the four views and the Monitoring page: API
+responses in, figures out (pure).
 
 Every drawn value is a field of an API response, handed over as it was parsed (V1): numbers
 are passed as Python floats (plain JSON lists in the spec, never numpy arrays) and times
@@ -28,9 +29,12 @@ from gridcast.dashboard.text import (
     ACTUAL_KNOWN,
     ACTUAL_LATER,
     SPLIT_NAMES,
+    age_text,
     nem_axis,
     nem_point,
+    nem_text,
 )
+from gridcast.dashboard.times import parse_utc
 
 BANDS = ((95, "lo95_mw", "hi95_mw"), (80, "lo80_mw", "hi80_mw"), (50, "lo50_mw", "hi50_mw"))
 NEM_AXIS_TITLE = "NEM time (UTC+10)"
@@ -595,3 +599,198 @@ def scorecard_table(meta: Mapping[str, Any]) -> Columns:
                 cols["n"].append(metrics["n"])
                 cols["source"].append(metrics["source"])
     return cols
+
+
+# --------------------------------------------------------------------------- monitoring (M7)
+
+CYCLE_KINDS = (("backfill", "Backfill cycle"), ("live", "Live cycle"))
+
+
+def cycles_figure(body: Mapping[str, Any], key: str, palette: Palette) -> go.Figure:
+    """Each published cycle's wall time by issue time, backfill and live apart; a cycle that
+    saved the CQR states takes longer and is marked."""
+    cycles = body["cycles"]
+    fig = go.Figure()
+    for (kind, name), colour in zip(CYCLE_KINDS, (palette.series1, palette.series2), strict=True):
+        part = [c for c in cycles if c["kind"] == kind]
+        if not part:
+            continue
+        fig.add_trace(
+            go.Scatter(
+                x=_xs(part, "issue_time"),
+                y=_ys(part, "seconds"),
+                mode="markers",
+                name=name,
+                marker={
+                    "color": colour,
+                    "size": [9 if c["state_saved"] else 6 for c in part],
+                    "symbol": ["diamond" if c["state_saved"] else "circle" for c in part],
+                },
+                hovertemplate="%{x}: %{y:.2f} s<extra>" + name + "</extra>",
+                meta=_meta(f"cycles_{kind}", "known", [key], "cycles", "nem:issue_time", "seconds"),
+            )
+        )
+    _layout(
+        fig, palette, "Cycle wall time by issue time (◆ saved the CQR states)", "s", NEM_AXIS_TITLE
+    )
+    fig.update_layout(height=320, hovermode="closest")
+    fig.update_yaxes(rangemode="tozero")
+    return fig
+
+
+def _when(now: dt.datetime, value: str | None) -> tuple[str, str]:
+    if value is None:
+        return "—", "—"
+    t = parse_utc(value)
+    return nem_text(t), age_text(now, t)
+
+
+def feeds_table(status: Mapping[str, Any]) -> Columns:
+    now = parse_utc(status["now"])
+    feeds = status["feeds"]
+    rows = (
+        ("Dispatch (market) intervals", "market_last"),
+        ("Generation intervals", "generation_last"),
+        ("Official market layer", "official_last"),
+        ("GFS run (initialised)", "gfs_last_run"),
+        ("GFS run usable from", "gfs_available_at"),
+        ("ERA5 (every site)", "era5_last"),
+    )
+    whens = [_when(now, feeds[field]) for _, field in rows]
+    return {
+        "feed": [label for label, _ in rows],
+        "newest (NEM)": [w[0] for w in whens],
+        "age": [w[1] for w in whens],
+    }
+
+
+def steps_table(status: Mapping[str, Any]) -> Columns:
+    now = parse_utc(status["now"])
+    steps = status["worker"]["steps"]
+    return {
+        "step": _ys(steps, "name"),
+        "last run": [_when(now, s["last_at"])[1] for s in steps],
+        "last result": ["ok" if s["last_ok"] else "failed" for s in steps],
+        "last success": [_when(now, s["last_ok_at"])[1] for s in steps],
+        "runs (24 h)": _ys(steps, "runs_24h"),
+        "failures (24 h)": _ys(steps, "failures_24h"),
+        "last error": [s["last_error"] or "" for s in steps],
+    }
+
+
+def retrains_table(status: Mapping[str, Any]) -> Columns:
+    stored = status["retrains"]["stored"]
+    serving = status["retrains"]["serving"]
+    return {
+        "retrain (NEM date)": _ys(stored, "label"),
+        "models": [
+            ", ".join(f"{x['model_name']} (run {x['run_id']})" for x in r["models"]) for r in stored
+        ],
+        "status": [", ".join(sorted({x["status"] for x in r["models"]})) for r in stored],
+        "serving": ["yes" if r["label"] == serving else "" for r in stored],
+    }
+
+
+def failed_ticks_table(body: Mapping[str, Any]) -> Columns:
+    failed = [t for t in body["ticks"] if not t["ok"]]
+    return {
+        "tick started (NEM)": [nem_text(parse_utc(t["started_at"])) for t in failed],
+        "failed steps": [", ".join(s["name"] for s in t["steps"] if not s["ok"]) for t in failed],
+        "errors": [" | ".join(s["error"] or "" for s in t["steps"] if not s["ok"]) for t in failed],
+    }
+
+
+def _subject(item: Mapping[str, Any]) -> str:
+    return str(item["subject"]).replace("_", " ") or "—"
+
+
+def _fact(value: Any) -> str:
+    return f"{value:.4g}" if isinstance(value, float) else str(value)
+
+
+def alarms_table(alarms: Sequence[Item], closed: bool) -> Columns:
+    """Open or closed alarms, newest first: what each means, what the check found, when it
+    opened, and when it closed or whether it was notified."""
+    shown = sorted(alarms, key=lambda a: parse_utc(a["opened_at"]), reverse=True)
+    out: Columns = {
+        "alarm": _ys(shown, "title"),
+        "about": [_subject(a) for a in shown],
+        "found when it opened": [
+            ", ".join(f"{k}: {_fact(v)}" for k, v in a["detail"].items() if v is not None)
+            for a in shown
+        ],
+        "opened (NEM)": [nem_text(parse_utc(a["opened_at"])) for a in shown],
+    }
+    if closed:
+        out["closed (NEM)"] = [nem_text(parse_utc(a["closed_at"])) for a in shown]
+    else:
+        out["notified"] = [
+            "shown only" if not a["notify"] else ("yes" if a["notified_open_at"] else "not yet")
+            for a in shown
+        ]
+    return out
+
+
+DAILY_NAMES = {
+    "accuracy": "LightGBM C error, 7 days (MAE, MW)",
+    "coverage": "80% interval coverage, 7 days",
+    "alert_rate": "Share of p ≤ 0.01, 28 days",
+    "drift": "Input drift, 28 days (PSI)",
+}
+
+
+def days_table(body: Mapping[str, Any]) -> Columns:
+    """Each metric's newest day against its limits."""
+    newest: dict[tuple[str, str], Item] = {}
+    for d in body["days"]:  # served by day, so the last one seen is the newest
+        newest[(d["metric"], d["subject"])] = d
+    shown = [d for m in DAILY_NAMES for (metric, _), d in sorted(newest.items()) if metric == m]
+    return {
+        "metric": [DAILY_NAMES[d["metric"]] for d in shown],
+        "about": [_subject(d) for d in shown],
+        "status": ["outside" if d["breached"] else "ok" for d in shown],
+        "value": _ys(shown, "value"),
+        "lower limit": _ys(shown, "lower_limit"),
+        "upper limit": _ys(shown, "upper_limit"),
+        "NEM day": _ys(shown, "day"),
+    }
+
+
+def daily_figure(
+    body: Mapping[str, Any], metric: str, key: str, title: str, y_title: str, palette: Palette
+) -> go.Figure:
+    """One daily metric (without subjects) as a line, its limits dashed and named, and each
+    day outside them marked. A day that is not stored leaves a gap in the days, not a zero."""
+    days = [d for d in body["days"] if d["metric"] == metric]
+    fig = go.Figure()
+
+    def add(items: Sequence[Item], field: str, role: str, name: str, **style: Any) -> None:
+        fig.add_trace(
+            go.Scatter(
+                x=_xs(items, "day_start"),
+                y=_ys(items, field),
+                name=name,
+                hovertemplate="%{y:.4g}",
+                meta=_meta(role, "known", [key], "days", "nem:day_start", field),
+                **style,
+            )
+        )
+
+    dashed = {"color": palette.ink_secondary, "width": 1.5, "dash": "6px,4px"}
+    for field, name in (("upper_limit", "Upper limit"), ("lower_limit", "Lower limit")):
+        having = [d for d in days if d[field] is not None]
+        if having:
+            label = f"{name} ({_fact(having[-1][field])})"
+            add(having, field, f"daily_{metric}_{field}", label, mode="lines", line=dashed)
+    line = {"color": palette.series1, "width": 2}
+    marker = {"color": palette.series1, "size": 8}
+    add(days, "value", f"daily_{metric}", "Value", mode="lines+markers", line=line, marker=marker)
+    outside = [d for d in days if d["breached"]]
+    if outside:
+        ring = {"color": palette.surface, "width": 2}
+        cross = {"color": palette.severe, "size": 12, "symbol": "x", "line": ring}
+        role, name = f"daily_{metric}_outside", "Outside the limits"
+        add(outside, "value", role, name, mode="markers", marker=cross)
+    _layout(fig, palette, title, y_title, "NEM day (the window's last)")
+    fig.update_layout(height=320)
+    return fig

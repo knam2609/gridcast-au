@@ -29,6 +29,7 @@ from gridcast.database.load import (
 )
 from gridcast.ingestion.open_meteo import OpenMeteoClient, OpenMeteoRequest, OpenMeteoResponse
 from gridcast.ingestion.pipeline import iter_months
+from gridcast.live.layers import guard_before_layer, month_last_day
 from gridcast.logs import get_logger
 from gridcast.timeutils import month_hours_utc
 from gridcast.validation.schemas import (
@@ -291,7 +292,12 @@ def ingest_weather_range(
     client: OpenMeteoClient | None = None,
     refresh: bool = False,
 ) -> list[WeatherMonthResult]:
-    """Ingest every month in ``[start, end]`` for each dataset; continues past failures."""
+    """Ingest every month in ``[start, end]`` for each dataset; continues past failures.
+
+    Months from ``live.start`` on are refused: M7's loaders write the weather after the
+    holdout under their own availability rules.
+    """
+    guard_before_layer(cfg, month_last_day(end), "weather ingestion (`gridcast ingest-weather`)")
     own_client = client is None
     om = client or OpenMeteoClient(cfg.weather.open_meteo, cfg.data_path(cfg.paths.raw_dir))
     try:

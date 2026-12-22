@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_NEM = dt.timezone(dt.timedelta(hours=10))  # AEMO time (gridcast.timeutils.NEM_TZ)
 
 
 class Settings(BaseSettings):
@@ -716,6 +717,132 @@ class ExpectedMissingConfig(BaseModel):
         return v
 
 
+class GfsMetaConfig(BaseModel):
+    """The live GFS rule (M7 step 1): a run is stored ``wait_minutes`` after both domains'
+    metadata list it, never before ``run_init + min_delay_hours``."""
+
+    domains: list[str] = Field(min_length=1)
+    url: str  # with a ``{domain}`` placeholder
+    check_every_minutes: int = Field(gt=0)
+    wait_minutes: int = Field(ge=0)
+    min_delay_hours: float = Field(gt=0)
+    timeout_seconds: float = 30.0
+    # A run stored under the live rule is fetched again this long after it was stored, into
+    # the fetch log; the weather_revised alarm compares the two (step 1).
+    refetch_after_hours: float = Field(gt=0)
+
+
+class WorkerConfig(BaseModel):
+    """The live worker's loop (M7 step 4): one tick every ``tick_minutes``, on the grid,
+    ``tick_offset_seconds`` after each boundary."""
+
+    tick_minutes: int = Field(gt=0)
+    tick_offset_seconds: int = Field(ge=0)
+    # Steps that need not run at every tick: the daily archive (fills dispatch gaps older
+    # than the current reports hold) and ERA5 (about 5 days late, daily updates).
+    archive_every_minutes: int = Field(gt=0)
+    era5_every_minutes: int = Field(gt=0)
+
+
+class RetrainOverdueConfig(BaseModel):
+    """A due retrain is overdue ``hours_after_era5`` after the stored ERA5 covers its cutoff,
+    or ``days_after_date`` after its date whatever ERA5 does (step 5: retrains wait 5-6 days
+    for ERA5, so the first plan's 6 hours after the date would open at every retrain)."""
+
+    hours_after_era5: float = Field(gt=0)
+    days_after_date: float = Field(gt=0)
+
+
+class DiskFreeConfig(BaseModel):
+    """The least free space (GB, 10^9 bytes) on the system disk and on the data root's."""
+
+    system: float = Field(gt=0)
+    data: float = Field(gt=0)
+
+
+class AccuracyLimitConfig(BaseModel):
+    window_days: int = Field(gt=0)
+    quantile: float = Field(gt=0, lt=1)  # of the holdout's rolling values
+    upper: float = Field(gt=0)  # MW
+
+
+class CoverageLimitConfig(BaseModel):
+    window_days: int = Field(gt=0)
+    quantiles: tuple[float, float]
+    lower: float = Field(gt=0, lt=1)
+    upper: float = Field(gt=0, lt=1)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> CoverageLimitConfig:
+        if not (self.quantiles[0] < self.quantiles[1] and self.lower < self.upper):
+            raise ValueError("live.monitor.coverage limits must be ordered")
+        return self
+
+
+class AlertRateLimitConfig(BaseModel):
+    window_days: int = Field(gt=0)
+    p: float = Field(gt=0, lt=1)
+    quantile: float = Field(gt=0, lt=1)  # of each detector's development and holdout values
+    upper: dict[str, float]  # detector -> share
+
+
+class DriftLimitConfig(BaseModel):
+    window_days: int = Field(gt=0)
+    season_days: int = Field(gt=0, le=182)
+    bins: int = Field(gt=1)
+    quantile: float = Field(gt=0, lt=1)  # of the holdout's daily values
+    upper: dict[str, float]  # input -> PSI
+
+
+class MonitorConfig(BaseModel):
+    """M7 step 5: the alarms' rules (m7_plan.md §2.5). The limits taken from the seen data are
+    recomputed and compared by ``gridcast monitor-limits``."""
+
+    dispatch_stale_minutes: int = Field(gt=0)
+    weather_stale_hours: float = Field(gt=0)
+    issue_late_minutes: int = Field(gt=0)
+    worker_silent_minutes: int = Field(gt=0)
+    retrain_overdue: RetrainOverdueConfig
+    disk_free_gb: DiskFreeConfig
+    accuracy: AccuracyLimitConfig
+    coverage: CoverageLimitConfig
+    alert_rate: AlertRateLimitConfig
+    drift: DriftLimitConfig
+
+
+class LiveConfig(BaseModel):
+    """M7: the as-received layer after the holdout (docs/plans/m7_plan.md §2.2).
+
+    Not part of any frozen hash. The boundaries are also written into migration 0010
+    (triggers and constraints); a unit test checks the two agree.
+    """
+
+    # First NEM-time day of the post-holdout period P (its first issue time is 00:00 NEM).
+    start: dt.date
+    # The NEM-time day after P (exclusive): P's last issue time is 23:30 NEM the day before.
+    # The live CQR's selection schedule runs to it (step 3).
+    period_end: dt.date
+    # The first GFS run of the as-received layer (step 2's split, plan §1).
+    gfs_split_run_init: dt.datetime
+    # The backfill's GFS rule: available_at = run_init + backfill_delay_hours (step 1).
+    backfill_delay_hours: float = Field(gt=0)
+    # The backfill stores a run only once it is this old, well past every switch timed
+    # in step 1 (at most 8.34 h), so it never stores the API's fill-in.
+    backfill_min_run_age_hours: float = Field(gt=0)
+    # NEMWeb's current five-minute dispatch reports (about two days are listed).
+    current_reports_url: str
+    gfs_meta: GfsMetaConfig
+    worker: WorkerConfig
+    monitor: MonitorConfig
+
+    @field_validator("gfs_split_run_init")
+    @classmethod
+    def _utc(cls, v: dt.datetime) -> dt.datetime:
+        if v.tzinfo is None or v.utcoffset() != dt.timedelta(0):
+            raise ValueError("live.gfs_split_run_init must be a UTC time")
+        return v
+
+
 class WeatherForecastConfig(BaseModel):
     model: str
     offsets_days: list[int] = Field(min_length=1)
@@ -804,6 +931,7 @@ class AppConfig(BaseModel):
     explain_report: ExplainReportConfig
     serving: ServingConfig
     dashboard: DashboardConfig
+    live: LiveConfig
 
     @model_validator(mode="after")
     def _weather_regions_known(self) -> AppConfig:
@@ -846,7 +974,30 @@ class AppConfig(BaseModel):
             raise ValueError(f"serving.region {sv.region!r} is not a configured region")
         if sorted(sv.interval_levels) != sorted(self.intervals.levels):
             raise ValueError("serving.interval_levels must be the interval levels")
+        self._check_live_split()
         return self
+
+    def _check_live_split(self) -> None:
+        """The run split gives every issue time its own rule (plan §1, step 2): no holdout
+        issue time can read the split run under M2's delay, and the run before it is usable
+        under the backfill delay by the first issue time of P."""
+        live, fc = self.live, self.weather.forecasts
+        if live.start != self.backtest.holdout_end:
+            raise ValueError("live.start must be backtest.holdout_end")
+        first_issue = dt.datetime.combine(live.start, dt.time(), tzinfo=_NEM)
+        last_holdout_issue = first_issue - dt.timedelta(minutes=self.forecast.issue_every_minutes)
+        split = live.gfs_split_run_init
+        if split.timestamp() % fc.run_every.total_seconds():
+            raise ValueError("live.gfs_split_run_init must be a GFS run time")
+        if split + fc.publication_delay <= last_holdout_issue:
+            raise ValueError("a holdout issue time could read the split run under M2's delay")
+        before = split - fc.run_every
+        if before + dt.timedelta(hours=live.backfill_delay_hours) > first_issue:
+            raise ValueError("the run before the split is not usable by P's first issue time")
+        if live.backfill_delay_hours < fc.publication_delay_hours:
+            raise ValueError("live.backfill_delay_hours is shorter than M2's delay (leakage)")
+        if live.gfs_meta.min_delay_hours < fc.publication_delay_hours:
+            raise ValueError("live.gfs_meta.min_delay_hours is shorter than M2's delay")
 
     def resolve(self, path: Path) -> Path:
         """Resolve a config-relative path against the project root."""

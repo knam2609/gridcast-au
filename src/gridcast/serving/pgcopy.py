@@ -1,10 +1,11 @@
 """PostgreSQL binary COPY of fixed-width rows, encoded and decoded with numpy.
 
-Every published column has a fixed width (``timestamptz``, ``smallint``, ``real``,
-``double precision``), so a row of the binary COPY format is a fixed-size record: a 16-bit
-field count, then per field a 32-bit byte length and the value, all big-endian. Floats travel
-as their IEEE bits, so a value written and read back this way is exact: no text formatting
-sits in between. ``timestamptz`` is a 64-bit count of microseconds since 2000-01-01 UTC.
+Every published column has a fixed width (``timestamptz``, ``smallint``, ``integer``, ``real``,
+``double precision``, ``boolean``), so a row of the binary COPY format is a fixed-size record: a
+16-bit field count, then per field a 32-bit byte length and the value, all big-endian. Floats
+travel as their IEEE bits, so a value written and read back this way is exact: no text
+formatting sits in between. ``timestamptz`` is a 64-bit count of microseconds since 2000-01-01
+UTC.
 
 Timestamps are exchanged as int64 microseconds since the Unix epoch (UTC).
 """
@@ -28,10 +29,19 @@ PG_EPOCH_UNIX_US = 946_684_800 * 1_000_000  # 2000-01-01T00:00Z in Unix microsec
 KINDS: dict[str, tuple[str, int]] = {
     "timestamptz": (">i8", 8),
     "smallint": (">i2", 2),
+    "integer": (">i4", 4),
     "real": (">f4", 4),
     "double": (">f8", 8),
+    "boolean": ("u1", 1),  # one byte, 0 or 1
 }
-NATIVE = {"timestamptz": np.int64, "smallint": np.int16, "real": np.float32, "double": np.float64}
+NATIVE: dict[str, type[np.generic]] = {
+    "timestamptz": np.int64,
+    "smallint": np.int16,
+    "integer": np.int32,
+    "real": np.float32,
+    "double": np.float64,
+    "boolean": np.bool_,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,9 +84,12 @@ def encode(layout: RowLayout, values: Mapping[str, np.ndarray]) -> bytes:
         column = np.asarray(values[name])
         if kind == "timestamptz":
             rec[name] = column.astype(np.int64) - PG_EPOCH_UNIX_US
-        elif kind == "smallint":
-            if column.size and (column.min() < -(2**15) or column.max() >= 2**15):
-                raise ValueError(f"{name}: value outside smallint")
+        elif kind == "boolean":
+            rec[name] = np.asarray(column, dtype=bool).astype(np.uint8)
+        elif kind in ("smallint", "integer"):
+            bits = 15 if kind == "smallint" else 31
+            if column.size and (column.min() < -(2**bits) or column.max() >= 2**bits):
+                raise ValueError(f"{name}: value outside {kind}")
             rec[name] = column
         else:
             rec[name] = column
@@ -107,7 +120,7 @@ def decode(layout: RowLayout, data: bytes | bytearray | memoryview) -> dict[str,
     for name, kind in layout.columns:
         if np.any(rec[f"_len_{name}"] != KINDS[kind][1]):
             raise ValueError(f"column {name}: NULL or unexpected width")
-        column = rec[name].astype(NATIVE[kind])
+        column: np.ndarray = rec[name].astype(NATIVE[kind])
         if kind == "timestamptz":
             column = column + PG_EPOCH_UNIX_US
         out[name] = column

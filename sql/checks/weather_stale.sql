@@ -1,9 +1,12 @@
 -- Weather series (per site and offset) that end before the hour needed by the region's latest
--- market interval, so features for the newest intervals would have no weather.
+-- market interval in the window, so features for the newest intervals would have no weather.
+-- (M7: the as-received layer's market rows run ahead of ERA5's ~5-day lag by design; they
+-- lie after milestone 1's window.)
 WITH latest_market AS (
     SELECT max(interval_end) AS interval_end
     FROM market_intervals
     WHERE region_id = :region_id
+      AND interval_end <= CAST(:window_end AS timestamptz)
 ),
 needed AS (
     -- ceil to the hour: an interval ending at t needs the hourly value at ceil_1h(t)

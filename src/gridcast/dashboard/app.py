@@ -2,7 +2,7 @@
 keeps a failing request or a bug from showing a traceback (V5).
 
 * :func:`main` is the entry point (``dashboard/streamlit_app.py``): ``st.navigation`` over the
-  four pages.
+  four pages, and from the live API also the Monitoring page (M7, :data:`LIVE_PAGES`).
 * :func:`run_page` draws one page with the same sidebar, for ``AppTest`` (the tests and
   step 5's verification), without the navigation.
 
@@ -33,7 +33,7 @@ import streamlit as st
 
 from gridcast.dashboard import settings, text
 from gridcast.dashboard.asof import Grid, issue_time_at, opening_issue, step_days, step_issues
-from gridcast.dashboard.pages import anomalies, evolution, explain, forecast
+from gridcast.dashboard.pages import anomalies, evolution, explain, forecast, monitoring
 from gridcast.dashboard.pages.common import Context
 from gridcast.dashboard.palette import for_mode
 from gridcast.dashboard.snapshot import (
@@ -49,6 +49,7 @@ from gridcast.dashboard.source import (
     CachingSource,
     Source,
     SourceError,
+    settled,
     snapshot_info,
 )
 from gridcast.dashboard.times import from_nem, iso_utc, nem_date, parse_utc, to_nem
@@ -61,6 +62,10 @@ PAGES: dict[str, tuple[str, Callable[[Context], None]]] = {
     text.ANOMALIES: ("Anomaly browser", anomalies.render),
     text.EXPLAIN: ("Forecast explanation", explain.render),
     text.EVOLUTION: ("Evolution and scorecard", evolution.render),
+}
+# Pages of the live API only (M7): not replay views, never exported to a snapshot.
+LIVE_PAGES: dict[str, tuple[str, Callable[[Context], None]]] = {
+    text.MONITORING: ("Live monitoring", monitoring.render),
 }
 
 _override: Archive | None = None
@@ -76,11 +81,12 @@ def use_archive(archive: Archive | None) -> None:
 def _configured_archive() -> Archive:
     cfg = settings.load()
     source: Source
+    size = cfg.cache_mb * 1024 * 1024
     if cfg.source == "api":
         source = ApiSource(cfg.api_url, cfg.api_timeout_s)
-    else:
-        source = open_snapshot(cfg.snapshot_record, cfg.snapshot_file, cfg.snapshot_cache)
-    return Archive(CachingSource(source, cfg.cache_mb * 1024 * 1024))
+        return Archive(CachingSource(source, size, keep=settled))
+    source = open_snapshot(cfg.snapshot_record, cfg.snapshot_file, cfg.snapshot_cache)
+    return Archive(CachingSource(source, size))
 
 
 def _archive() -> Archive:
@@ -292,7 +298,7 @@ def _context() -> Context:
 def guarded(name: str, ctx: Context) -> None:
     """Draw page ``name``: a failed request shows its message, any other error a fixed
     message (logged with its traceback, never shown)."""
-    title, render = PAGES[name]
+    title, render = {**PAGES, **LIVE_PAGES}[name]
     st.title(title)
     try:
         render(ctx)
@@ -317,7 +323,9 @@ def main() -> None:
             guarded(name, ctx)
 
         run.__name__ = f"page_{name}"
-        title = PAGES[name][0]
+        title = {**PAGES, **LIVE_PAGES}[name][0]
         return st.Page(run, title=title, url_path=name, default=name == text.FORECAST)
 
-    st.navigation([page(name) for name in PAGES]).run()
+    live = snapshot_info(ctx.archive.source) is None
+    names = [*PAGES, *(LIVE_PAGES if live else ())]
+    st.navigation([page(name) for name in names]).run()

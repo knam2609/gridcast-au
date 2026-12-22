@@ -6,8 +6,10 @@ implementations, so the pages cannot tell which one they use.
 * :class:`RecordingSource` wraps a source and keeps every request with its reply. The
   exporter (step 4) drives the pages' request code through it, so a snapshot holds exactly
   the requests the pages make.
-* :class:`CachingSource` keeps replies in a bounded LRU cache. The archive is immutable, so a
-  reply never goes stale; only replies below 500 are kept (a 503 may pass).
+* :class:`CachingSource` keeps replies in a bounded LRU cache. A snapshot never changes, so
+  every reply below 500 is kept (a 503 may pass). From the API (M7 step 4d) the post split
+  grows every 30 minutes, so only :func:`settled` replies are kept: those that can no longer
+  change. Meta, health, monitoring and the event list are fetched on every run.
 
 A :class:`Request` is a path and its query parameters; its :attr:`~Request.key` (sorted,
 URL-encoded) is the same live and in a snapshot. A :class:`Reply` carries the HTTP status,
@@ -36,7 +38,7 @@ import json
 import threading
 import zipfile
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -44,7 +46,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
-from gridcast.dashboard.times import iso_utc, nem_date, nem_day_window, parse_utc
+from gridcast.dashboard.times import floor_to, iso_utc, nem_date, nem_day_window, parse_utc
 
 FORMAT = "gridcast-dashboard-snapshot"
 FORMAT_VERSION = 1
@@ -263,15 +265,59 @@ class RecordingSource:
         return reply
 
 
-class CachingSource:
-    """A bounded LRU cache of replies, by their raw size. Replies of 500 and above are not
-    kept, nor one larger than the whole cache."""
+def below_500(request: Request, reply: Reply) -> bool:
+    """A snapshot's replies never change: keep all but server errors."""
+    return reply.status < 500
 
-    def __init__(self, inner: Source, max_bytes: int) -> None:
+
+VOLATILE = ("/health", "/v1/meta", "/v1/anomalies")
+ISSUE_EVERY = dt.timedelta(minutes=30)
+INTERVAL = dt.timedelta(minutes=5)
+
+
+def settled(request: Request, reply: Reply) -> bool:
+    """Whether a reply of the live API can no longer change, so it may be kept.
+
+    * Only a 200 (an issue time not yet published answers 404 now and 200 later).
+    * Never meta, health, the monitoring endpoints or the event list: they grow.
+    * A forecast, an explanation or one event, once served, never changes (rows are only
+      added, never changed).
+    * An evolution once it holds the newest issue time before its target: cycles publish in
+      order, so nothing can join it after that.
+    * A NEM day of actuals once all 288 intervals are stored.
+    """
+    if reply.status != 200:
+        return False
+    path = request.path
+    if path in VOLATILE or path.startswith("/v1/monitor/"):
+        return False
+    body = reply.body
+    if path == "/v1/forecasts/demand/evolution":
+        target = parse_utc(body["target_end"])
+        newest = floor_to(target - dt.timedelta(microseconds=1), ISSUE_EVERY)
+        items = body["items"]
+        return bool(items) and parse_utc(items[-1]["issue_time"]) == newest
+    if path == "/v1/actuals":
+        span = parse_utc(body["end"]) - parse_utc(body["start"])
+        return len(body["intervals"]) == span // INTERVAL
+    return True
+
+
+class CachingSource:
+    """A bounded LRU cache of replies, by their raw size. Only replies that ``keep`` accepts
+    are kept (by default all below 500), and none larger than the whole cache."""
+
+    def __init__(
+        self,
+        inner: Source,
+        max_bytes: int,
+        keep: Callable[[Request, Reply], bool] = below_500,
+    ) -> None:
         if max_bytes <= 0:
             raise ValueError("max_bytes must be positive")
         self.inner = inner
         self.max_bytes = max_bytes
+        self.keep = keep
         self._replies: OrderedDict[str, Reply] = OrderedDict()
         self._bytes = 0
         self._lock = threading.Lock()
@@ -295,7 +341,7 @@ class CachingSource:
                 self._replies.move_to_end(key)
                 return hit
         reply = self.inner.fetch(request)  # outside the lock: a slow request blocks no one
-        if reply.status >= 500 or len(reply.raw) > self.max_bytes:
+        if not self.keep(request, reply) or len(reply.raw) > self.max_bytes:
             return reply
         with self._lock:
             if key not in self._replies:
@@ -410,6 +456,26 @@ def event_request(event_id: int) -> Request:
     return Request.of(f"/v1/anomalies/{int(event_id)}")
 
 
+def monitor_status_request() -> Request:
+    return Request.of("/v1/monitor/status")
+
+
+def monitor_cycles_request(start: dt.datetime, end: dt.datetime) -> Request:
+    return Request.of("/v1/monitor/cycles", start=start, end=end)
+
+
+def monitor_ticks_request(start: dt.datetime, end: dt.datetime) -> Request:
+    return Request.of("/v1/monitor/ticks", start=start, end=end)
+
+
+def monitor_alarms_request(start: dt.datetime, end: dt.datetime) -> Request:
+    return Request.of("/v1/monitor/alarms", start=start, end=end)
+
+
+def monitor_days_request(start: dt.datetime, end: dt.datetime) -> Request:
+    return Request.of("/v1/monitor/days", start=start, end=end)
+
+
 @dataclass(frozen=True)
 class EventList:
     """Every served event, in the API's order, and the requests of its pages."""
@@ -455,6 +521,15 @@ class Archive:
 
     def event(self, event_id: int) -> Any:
         return self.get(event_request(event_id))
+
+    def monitor_status(self) -> Any:
+        return self.get(monitor_status_request())
+
+    def monitor_cycles(self, start: dt.datetime, end: dt.datetime) -> Any:
+        return self.get(monitor_cycles_request(start, end))
+
+    def monitor_ticks(self, start: dt.datetime, end: dt.datetime) -> Any:
+        return self.get(monitor_ticks_request(start, end))
 
     def events(self, meta: Mapping[str, Any]) -> EventList:
         """Every served (v2) event, paged through in the API's order. The window is fixed by

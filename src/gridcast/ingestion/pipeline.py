@@ -26,6 +26,7 @@ from gridcast.ingestion.dispatch import (
     extract_table,
 )
 from gridcast.ingestion.nemweb import DownloadedFile, NemwebClient
+from gridcast.live.layers import guard_before_layer, month_last_day
 from gridcast.logs import get_logger
 from gridcast.validation.schemas import summarise_schema_errors, validate_market_intervals
 
@@ -156,7 +157,12 @@ def ingest_range(
     regions: Sequence[str],
     client: NemwebClient | None = None,
 ) -> list[MonthResult]:
-    """Ingest every month in ``[start, end]``; continues past failed months."""
+    """Ingest every month in ``[start, end]``; continues past failed months.
+
+    Months from ``live.start`` on are refused: MMSDM's months after the holdout go to the
+    official layer (M7, ``gridcast ingest-official``).
+    """
+    guard_before_layer(cfg, month_last_day(end), "MMSDM ingestion (`gridcast ingest`)")
     for region in regions:
         cfg.region(region)  # fail fast on unknown regions
     own_client = client is None
