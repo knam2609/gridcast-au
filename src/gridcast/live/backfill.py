@@ -318,6 +318,12 @@ def run_backfill(
         store.seed(seeds)
     else:
         store = state_store(cfg, post_batch(engine, runs["demand_point"]))
+        if last is None:
+            recorded = post_config(engine, runs["demand_point"])["cqr_seed"]
+            store.resume(
+                seed_states(engine, cfg, region_id),
+                {lv: str(r["sha256"]) for lv, r in recorded.items()},
+            )
     drivers = store.load(cfg, region_id)
 
     caught = 0

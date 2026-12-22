@@ -12,7 +12,7 @@ Each issue time is published once, in order, never skipping one (the CQR drivers
    ``live_cycles`` row; a stored row is never changed (migration 0012);
 4. every row read back and compared bit for bit (a mismatch raises: nothing later is
    published);
-5. the drivers' states saved (atomically, after the commit): every cycle live, every
+5. the drivers' states saved (every level as one, after the commit): every cycle live, every
    ``save_every`` cycles in the backfill (a save takes about 10 s). A restart whose states are
    behind the last published issue time catches up (:func:`catch_up`): it steps the drivers
    through the published issue times again, recomputed, and requires every row (the bounds
@@ -23,9 +23,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
+import shutil
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -231,28 +234,66 @@ def file_sha256(path: Path) -> str:
 
 
 class StateStore:
-    """The CQR drivers' states of the post stream, one file per level."""
+    """The CQR drivers' states of the post stream.
+
+    One save is one directory, ``gen_NNNNNN``, with a file per level. It is written as
+    ``next`` and renamed when every level is in it, so a save that is interrupted (the
+    process killed, the disk full) leaves the previous one in place, with all its levels at
+    one issue time. The older ones are removed after the rename.
+    """
 
     def __init__(self, directory: Path, levels: Sequence[int]) -> None:
         self.directory = directory
         self.levels = [int(lv) for lv in levels]
 
-    def path(self, level: int) -> Path:
-        return self.directory / f"state_{level}.npz"
+    def _saves(self) -> list[int]:
+        if not self.directory.is_dir():
+            return []
+        found = (re.fullmatch(r"gen_(\d{6,})", p.name) for p in self.directory.iterdir())
+        return sorted(int(m[1]) for m in found if m)
 
-    def next_path(self, level: int) -> Path:
-        return self.directory / f"state_{level}.next.npz"
+    def _save_path(self, number: int) -> Path:
+        return self.directory / f"gen_{number:06d}"
+
+    def exists(self) -> bool:
+        return bool(self._saves())
+
+    def path(self, level: int) -> Path:
+        """The level's file in the newest save."""
+        saves = self._saves()
+        if not saves:
+            raise CycleRefused(f"{self.directory} holds no states")
+        return self._save_path(saves[-1]) / f"state_{level}.npz"
+
+    def _commit(self, write: Callable[[int, Path], object]) -> None:
+        old = self._saves()
+        new = self.directory / "next"
+        shutil.rmtree(new, ignore_errors=True)  # what an interrupted save left
+        new.mkdir(parents=True)
+        for lv in self.levels:
+            path = new / f"state_{lv}.npz"
+            write(lv, path)
+            with path.open("rb") as fh:
+                os.fsync(fh.fileno())  # on disk before the rename that makes it current
+        new.rename(self._save_path(old[-1] + 1 if old else 0))
+        for number in old:
+            shutil.rmtree(self._save_path(number))
 
     def seed(self, sources: Mapping[int, Path]) -> None:
         """Copy the starting states (step 3's replay) in; refused if any state exists."""
-        self.directory.mkdir(parents=True, exist_ok=True)
-        if any(self.path(lv).exists() or self.next_path(lv).exists() for lv in self.levels):
+        if self.exists():
             raise CycleRefused(f"{self.directory} holds states already")
-        for lv in self.levels:
-            data = sources[lv].read_bytes()
-            tmp = self.directory / f"state_{lv}.seed.tmp"
-            tmp.write_bytes(data)
-            tmp.replace(self.path(lv))
+        self._commit(lambda lv, path: path.write_bytes(sources[lv].read_bytes()))
+
+    def resume(self, sources: Mapping[int, Path], recorded: Mapping[str, str]) -> bool:
+        """Seed a store left empty because the backfill stopped between creating its runs and
+        seeding; the sources must have the SHA-256 the runs ``recorded``. True if it seeded."""
+        if self.exists():
+            return False
+        if {str(lv): file_sha256(p) for lv, p in sources.items()} != dict(recorded):
+            raise CycleRefused("the starting CQR states are not the ones the post runs recorded")
+        self.seed(sources)
+        return True
 
     def load(self, cfg: AppConfig, region_id: str) -> dict[int, CqrDriver]:
         out = {}
@@ -263,14 +304,11 @@ class StateStore:
         return out
 
     def save(self, drivers: Mapping[int, CqrDriver]) -> dict[str, str]:
-        """Each driver's state, replacing the previous one atomically; level -> state time."""
-        out = {}
-        for lv, d in drivers.items():
-            tmp = self.directory / f"state_{lv}.tmp.npz"
-            d.save(tmp)
-            tmp.replace(self.path(lv))
-            out[str(lv)] = str(d.time)
-        return out
+        """Every driver's state, replacing the previous save as one; level -> state time."""
+        if sorted(drivers) != sorted(self.levels):
+            raise ValueError(f"a save holds the levels {self.levels}, not {sorted(drivers)}")
+        self._commit(lambda lv, path: drivers[lv].save(path))
+        return {str(lv): str(d.time) for lv, d in drivers.items()}
 
     def state_time(self) -> pd.Timestamp:
         """The issue time every saved state is at (refused if they differ)."""

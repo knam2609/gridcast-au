@@ -2,7 +2,8 @@
 
 Read this, then [`m7_plan.md`](m7_plan.md). For the M6 history, see [`m6_handoff.md`](m6_handoff.md) and [`m6_plan.md`](m6_plan.md).
 
-> **Update, 2026-12-23 (step 5: monitoring, 5a to 5e; branch `m7-step5-monitoring`; local, not pushed):**
+> **Update, 2026-12-23 (step 5: monitoring, 5a to 5e; all of M7 so far is in PR #8, branch `m7-step5-monitoring`):**
+> - **The PR's automated review found two faults in step 4's recovery code** (a GFS run stored in part, an interrupted save of the CQR states); both are fixed (plan §4, end of step 5).
 > - **The user chose every recommendation** (plan §1, "Decided in step 5"): `alert_rate`, `drift`, `weather_stale` and `retrain_overdue` were re-specified, because the planned rules would have fired on healthy data (spike §9).
 > - **Built** (plan §4, step 5): the daily metrics and their limits (`gridcast monitor-limits`), the alarms (migration 0013, the worker's `monitor` step), the host watcher (`gridcast monitor-notify`, `make notify-install`), `make monitor-status`, the alarms and daily metrics in the API and on the Monitoring page, and the self-test (`gridcast monitor-selftest`).
 > - **O5:** passed at `fca470a` (`<data root>/live/selftest/20261222T150806Z_fca470a.json`).
