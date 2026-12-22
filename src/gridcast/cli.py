@@ -877,6 +877,72 @@ def monitor_status(region: Annotated[str, typer.Option(help="Region id")] = "VIC
     typer.echo(json.dumps(worker.feed_ages(engine, cfg, now), indent=2))
 
 
+@app.command("monitor-selftest")
+def monitor_selftest(
+    allow_dirty: Annotated[
+        bool,
+        typer.Option("--allow-dirty", help="Trials only: run from a dirty tree, store nothing"),
+    ] = False,
+) -> None:
+    """M7 step 5 (criterion O5): inject each alarm's fault on throwaway databases, replay a
+    clean 72 hours, send one real test notification, and store the result."""
+    import os
+
+    import pandas as pd
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import URL, make_url
+
+    from gridcast.config import PROJECT_ROOT
+    from gridcast.intervals.freeze import freeze_state
+    from gridcast.live.selftest import run_selftest
+
+    cfg = load_config()
+    state = freeze_state(cfg)
+    if state.sha is None or (state.dirty and not allow_dirty):
+        typer.echo("REFUSED: run from a clean git checkout", err=True)
+        raise typer.Exit(code=1)
+
+    def migrate(url: URL) -> None:
+        before = os.environ.get("GRIDCAST_DATABASE_URL")
+        os.environ["GRIDCAST_DATABASE_URL"] = url.render_as_string(hide_password=False)
+        try:
+            command.upgrade(Config(str(PROJECT_ROOT / "alembic.ini")), "head")
+        finally:
+            if before is None:
+                del os.environ["GRIDCAST_DATABASE_URL"]
+            else:
+                os.environ["GRIDCAST_DATABASE_URL"] = before
+
+    now = pd.Timestamp.now(tz="UTC")
+    result = run_selftest(cfg, make_url(get_settings().database_url), migrate)
+    rows = [
+        [
+            "pass" if o["passed"] else "FAIL",
+            o["scenario"],
+            o["alarm"],
+            "" if o["delay_seconds"] is None else f"{o['delay_seconds']:.0f}",
+            "" if o["limit_seconds"] is None else f"{o['limit_seconds']:.0f}",
+            "yes" if o["closed"] else "",
+        ]
+        for o in result["outcomes"]
+    ]
+    heads = ["", "fault", "alarm", "opened after (s)", "limit (s)", "closed"]
+    typer.echo(tabulate(rows, headers=heads, tablefmt="github"))
+    if state.dirty:
+        typer.echo("dirty tree: not stored")
+    else:
+        out = cfg.data_root() / "live" / "selftest" / f"{now:%Y%m%dT%H%M%SZ}_{state.sha[:7]}.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(
+            json.dumps({"run_at": now.isoformat(), "git_sha": state.sha, **result}, indent=2) + "\n"
+        )
+        typer.echo(f"stored: {out}")
+    typer.echo(f"O5: {'PASS' if result['passed'] else 'FAIL'} ({result['seconds']} s)")
+    if not result["passed"]:
+        raise typer.Exit(1)
+
+
 @app.command("live-status")
 def live_status(
     ticks: Annotated[int, typer.Option(help="How many recent ticks to show")] = 12,

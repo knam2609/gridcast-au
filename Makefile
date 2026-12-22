@@ -30,7 +30,7 @@ LIVE_LABEL ?= local.gridcast.live-worker
 NOTIFY_LABEL ?= local.gridcast.monitor-notify
 LIVE_LOGS ?= $(HOME)/Library/Logs/gridcast
 
-.PHONY: help setup lint format typecheck test test-integration test-host db-up db-down migrate ingest ingest-daily ingest-aemo ingest-aemo-poe ingest-generation weather calendar dq backtest backtest-ml evaluate-holdout weather-ablation report report-m2 report-aemo report-holdout intervals-conformal backtest-qr intervals-cqr intervals-halfhour intervals-freeze-check backtest-qr-holdout evaluate-holdout-intervals report-m3 report-m3-aemo report-m3-holdout anomaly-reference-events anomalies-smoke explain-smoke evidence-smoke anomalies-freeze-check anomalies-dev report-m4 anomalies-diagnose-v1 anomalies-reproduce evaluate-holdout-anomalies report-m4-holdout explain-dev explain-holdout report-m4-explain report-m4-explain-holdout publish publish-check api api-schema api-up api-down api-smoke api-verify report-m5 dashboard-requirements dashboard-up dashboard-down dashboard-smoke dashboard-windows dashboard-snapshot dashboard-verify report-m6 dashboard-screenshots dashboard-check-public catalogue feature-audit pipeline live-worktree live-install live-uninstall live-status live-logs notify-install notify-uninstall monitor-status monitor-limits
+.PHONY: help setup lint format typecheck test test-integration test-host db-up db-down migrate ingest ingest-daily ingest-aemo ingest-aemo-poe ingest-generation weather calendar dq backtest backtest-ml evaluate-holdout weather-ablation report report-m2 report-aemo report-holdout intervals-conformal backtest-qr intervals-cqr intervals-halfhour intervals-freeze-check backtest-qr-holdout evaluate-holdout-intervals report-m3 report-m3-aemo report-m3-holdout anomaly-reference-events anomalies-smoke explain-smoke evidence-smoke anomalies-freeze-check anomalies-dev report-m4 anomalies-diagnose-v1 anomalies-reproduce evaluate-holdout-anomalies report-m4-holdout explain-dev explain-holdout report-m4-explain report-m4-explain-holdout publish publish-check api api-schema api-up api-down api-smoke api-verify report-m5 dashboard-requirements dashboard-up dashboard-down dashboard-smoke dashboard-windows dashboard-snapshot dashboard-verify report-m6 dashboard-screenshots dashboard-check-public catalogue feature-audit pipeline live-worktree live-install live-uninstall live-status live-logs notify-install notify-uninstall monitor-status monitor-limits monitor-selftest
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -119,6 +119,9 @@ monitor-status: ## M7: the open alarms, the last cycles and each feed's age
 
 monitor-limits: ## M7: recompute the alarm limits from the development and holdout outputs; fails if the config differs
 	$(UV) run gridcast monitor-limits
+
+monitor-selftest: ## M7 (O5): every alarm on its injected fault, a clean replay, one real test notification; stored
+	$(UV) run gridcast monitor-selftest
 
 weather: ## Download, validate and load Open-Meteo weather (GFS forecasts + ERA5; START/END overridable)
 	$(UV) run gridcast ingest-weather --start $(START) --end $(END)
