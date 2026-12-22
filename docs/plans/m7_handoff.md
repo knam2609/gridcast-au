@@ -2,11 +2,13 @@
 
 Read this, then [`m7_plan.md`](m7_plan.md). For the M6 history, see [`m6_handoff.md`](m6_handoff.md) and [`m6_plan.md`](m6_plan.md).
 
-> **Update, 2026-12-23 (step 5 started: its question round and 5a; branch `m7-step5-monitoring`; local, not pushed):**
-> - **Do not run `make live-install` yet:** step 5 is built in the worker's worktree (`../gridcast-au-live`), which is no longer pinned at a commit.
+> **Update, 2026-12-23 (step 5: monitoring, 5a to 5e; branch `m7-step5-monitoring`; local, not pushed):**
 > - **The user chose every recommendation** (plan §1, "Decided in step 5"): `alert_rate`, `drift`, `weather_stale` and `retrain_overdue` were re-specified, because the planned rules would have fired on healthy data (spike §9).
-> - **Built:** the daily metrics and their limits (`gridcast monitor-limits`).
-> - **Next:** 5b to 5e (plan §4, step 5).
+> - **Built** (plan §4, step 5): the daily metrics and their limits (`gridcast monitor-limits`), the alarms (migration 0013, the worker's `monitor` step), the host watcher (`gridcast monitor-notify`, `make notify-install`), `make monitor-status`, the alarms and daily metrics in the API and on the Monitoring page, and the self-test (`gridcast monitor-selftest`).
+> - **O5:** passed at `fca470a` (`<data root>/live/selftest/20261222T150806Z_fca470a.json`).
+> - **For the user, before `make live-install`:** `make migrate` on the main database (0011 → 0013; the installer refuses without it). Then `make live-install` and `make notify-install`, from the worktree or after its branch is merged. macOS shows `osascript`'s notifications under Script Editor: allow them there, or none will appear although the command succeeds.
+> - **To put back to the user before go-live:** the alert-rate limits. They use each detector's full scored history, so 2022's energy crisis widens the price detectors' limits, and the rule fires on none of the holdout's days. A later start would tighten them (spike §9).
+> - **Next:** step 6, go-live, starting with its question round.
 
 > **Update, 2026-12-21 (step 4a: the feeds worker; local, not pushed):**
 > - **Built:** `gridcast live-worker` (feeds only), `gridcast live-status`, migration 0011 (`live_ticks`), the GFS handover and the 6-hour refetch, `scripts/live/` and `make live-worktree`, `live-install`, `live-uninstall`, `live-status`, `live-logs` (plan §4, step 4a).
