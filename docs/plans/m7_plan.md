@@ -84,6 +84,17 @@
 | How live v2 events are published | Alerts at most 30 minutes apart form one event (`merge_gap_minutes`), so an event open at one issue time can grow at the next. `anomalies` holds one row per event | **When closed:** an event is published once it can no longer grow (an alert-free 30 minutes after its last alert has been scored), then never changed, so published rows stay append-only and O1 compares them exactly. It appears 30–60 minutes after its last alert. Each cycle stores the scores, p-values and tiers of the intervals it scored (for O1 and the alert-rate monitor), and the Monitoring page shows open alerts from them. Rejected: a new version of every open event at each issue time; updating an open event's row |
 | Retrains while serving (a default, not asked) | A retrain took 77 min on the host (2026-11-01: C 19 min, QR 58 min), against a 10-minute cycle budget | The worker starts each retrain as a child process (`gridcast live-retrain`) and keeps serving with the previous quarter's models until the new rows are stored |
 
+**Decided in step 5's question round (2026-12-23; the user chose every recommendation).** Before anything was built, the planned rules were run over the development and holdout outputs (`scripts/spikes/m7/alarm_rates.py`, [`docs/m7_spike.md`](../m7_spike.md) §9); nothing after 30 Sep 2026 was read. `accuracy` and `coverage` stay as planned.
+
+| Topic | Found | Decision |
+|---|---|---|
+| `alert_rate` | A1's band [0.5%, 2%] is met by every v2 detector over the holdout's year, but not over 28 days: on all 338 holdout days with a full window, at least one detector was outside it | **An upper limit per detector:** the 99th percentile of its own 28-day shares over its scored development period and the holdout. No lower limit: a quiet 28 days is normal. Rejected: the share shown without an alarm; the planned band. A1 itself, over P, is unchanged |
+| `drift` | The last 7 days against the whole training window gave a PSI ≥ 0.25 on 68% (demand), 88% (temperature) and 99% (price) of the holdout's days: mostly the season | **The same season, 28 days,** for demand and the GFS temperature C reads (C has no price feature), limits at the holdout's 95th percentiles; shown, never notified. Rejected: numbers without a limit; the planned rule |
+| `weather_stale`, `retrain_overdue` | A healthy GFS run is replaced 6 h + 7.75 h (median; step 1) after its initialisation, so a 12 h age fires on a healthy feed; retrains wait 5–6 days for ERA5 (step 1), so 6 h after the date opens at every retrain | **Both corrected:** 12 h since a run last became usable; 6 h after ERA5 covers the cutoff, or 10 days after the date |
+| Where step 5 is built | The session moved to the worker's worktree, whose agent is not installed | On branch `m7-step5-monitoring`, in that worktree. **`make live-install` must wait** until the worktree is pinned to a commit again |
+
+Defaults, not asked: `disk_low` (the system disk filled on 2026-12-21, step 4b); the daily alarms act on the newest complete NEM day only, so the backfill's past days open none; every alarm but `drift` is notified.
+
 ## 2. Design
 
 ### 2.1 The cycle
@@ -136,16 +147,17 @@ Every rule and threshold below is fixed in `configs/base.yaml` before go-live.
 | Alarm | Fires when | Checked |
 |---|---|---|
 | `dispatch_stale` | The newest stored dispatch interval is more than 15 min old | every 5 min |
-| `weather_stale` | The newest usable GFS run is more than 12 h old (two runs missed) | every 5 min |
+| `weather_stale` | No GFS run has become usable for more than 12 h (about two missed runs; step 5) | every 5 min |
 | `weather_revised` (step 1) | A stored GFS run, refetched about 6 h after it was stored, differs in any value (the stored rows are never changed) | every 5 min |
-| `issue_late` | An issue time is not published 10 min after it | every 5 min |
+| `issue_late` | An issue time is not published 10 min after it, or the newest live one was published later than that. One alarm covers a stall: it stays open until an issue time is on time | every 5 min |
 | `cycle_failed` | A cycle raised an error | every cycle |
-| `retrain_overdue`, `retrain_failed` | A retrain has not finished 6 h after its date, or failed | every 5 min |
+| `retrain_overdue`, `retrain_failed` | A due retrain is not stored 6 h after the stored ERA5 covers its cutoff, or 10 days after its date in any case (step 5); or it failed | every 5 min |
+| `disk_low` (step 5) | Less than 15 GB free on the system disk, or 20 GB on the data root's | every 5 min |
 | `worker_silent` | No cycle record for 15 min, or the database is unreachable (raised by the host watcher) | every minute, on the host |
 | `accuracy` | C's rolling 7-day pooled MAE is above the 95th percentile of the holdout's rolling 7-day MAE | daily |
 | `coverage` | The served 80% interval's rolling 7-day coverage is outside the 2.5th–97.5th percentiles of the holdout's | daily |
-| `alert_rate` | For a calibrated v2 detector, the rolling 28-day share of p ≤ 0.01 is outside A1's band [0.5%, 2%] | daily |
-| `drift` | A monitored input's PSI (the last 7 days against the serving retrain's training window) is at least 0.25 (reported only; informational) | daily |
+| `alert_rate` | A calibrated v2 detector's rolling 28-day share of p ≤ 0.01 is above the 99th percentile of its own development and holdout values (step 5; no lower limit) | daily |
+| `drift` | The last 28 days' PSI against the same season (± 30 days of the year) of the serving retrain's training window is above the holdout's 95th percentile, for demand or C's GFS temperature (step 5; shown on the page, never notified, never triggers a retrain) | daily |
 
 - **The host watcher** is a launchd agent that runs `gridcast monitor-notify` every minute. It reads new and closed alarms from Postgres (127.0.0.1) and posts a macOS notification for each through `osascript`. It raises `worker_silent` itself, so a stopped Docker still notifies. If the Mac is off, nothing can notify, and the gap is recorded afterwards. The user installs the agent (`make notify-install`), because it changes their login items.
 - **`make monitor-status`** prints the open alarms, the last cycles and the feeds' ages.
@@ -344,6 +356,8 @@ Once MMSDM February 2027 is published:
          - **Tests:** integration 148 passed (the full suite).
    - **Trial** (one tick from the uncommitted tree against the emptied test database, the real sources): 745 s, every step ok. It stored the market and supply rows from 1 Oct (the daily archive, then two days of current reports; 576 report files at NEMWeb's one request a second took most of the time), completed two days the current reports had half filled (118 intervals already stored, none changed), 323 GFS runs under the backfill rule up to the handover's day-old limit, and ERA5 to 15 Dec 23:00 UTC. A steady tick fetches one report file.
 5. **Monitoring:** the checks and alarms, the thresholds from the holdout (config), `make monitor-status`, the host watcher (`make notify-install`), and `gridcast monitor-selftest`. Its run (O5) is stored before go-live.
+   - **Build order (2026-12-23):** 5a the metrics and their limits; 5b the alarms (migration 0013, the worker's `monitor` step); 5c the host watcher; 5d the API and the Monitoring page; 5e `gridcast monitor-selftest` and its stored run (O5).
+   - **5a, the metrics and limits (2026-12-23):** `src/gridcast/live/metrics.py` computes each metric per NEM day for the live period and for the seen data alike; `gridcast monitor-limits` recomputes the limits in `configs/base.yaml` (`live.monitor`) and fails if one differs. **With these limits,** `accuracy` would have fired on 5.3% of the holdout's days and 2.9% of development's (October to February: 10.3% and 7.2%), `coverage` on 5.0% and 3.8% (6.9% and 6.5%), and `alert_rate` on none of the holdout's 338. The alert-rate limits include 2022, whose energy crisis widened the price detectors' shares.
 6. **Go-live:** move the worker's worktree to the go-live commit, run `gridcast live-backfill` once, then start the worker's cycles; the 7-day burn-in; the clock's start written into this plan and committed before the burn-in ends. The handoff is updated weekly until the judgment.
 7. **The judgment code:** `gridcast evaluate-post-holdout` (with its lock), the official-month and AEMO-benchmark ingestion, `gridcast report-m7`; tests on synthetic data. Committed before the judgment.
 8. **The judgment** (after MMSDM February 2027 is published): one run, `reports/m7_live.md`, the README (with the note on M2's 6-hour assumption, step 1); then a post-holdout snapshot for the public app, which the user publishes as a release. A question round comes first.

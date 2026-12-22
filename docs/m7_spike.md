@@ -277,3 +277,19 @@ Measured on 2026-12-19/20, before step 3's question round, to see whether the co
 - **Consequence:** as written ("exactly"), O2 can pass only on the host. **Decided in step 3's question round (2026-12-20; the user chose the recommendation):** the worker, cycles and retrains, runs on the host (plan §1, "Decided in step 3").
 
 The outputs are in `<data root>/interim/m7_step3_platform/`.
+
+## 9. Step 5: the alarm rules on seen data
+
+Run on 2026-12-23, before the monitoring was built: `uv run python scripts/spikes/m7/alarm_rates.py` (read-only; the development and holdout outputs, nothing after 30 Sep 2026; output in `<data root>/interim/m7_step5/alarm_rates.json`). Days on which each rule would have fired:
+
+| Rule | Holdout | Development |
+|---|---|---|
+| `accuracy` (kept): 7-day MAE above the holdout's 95th percentile, 407.7 MW | 19 of 359 (11 spells); Oct–Feb 15 of 145 | 22 of 761 (9 spells); Oct–Feb 20 of 278 |
+| `coverage` (kept): 7-day 80% coverage outside [64.31%, 90.38%] | 18 of 359 (11 spells); Oct–Feb 10 of 145 | 29 of 761 (13 spells); Oct–Feb 18 of 278 |
+| `alert_rate`, planned: outside [0.5%, 2%] over 28 days | D1 220, D2 14, D3 156, D4 194, D5 136, D6 235 of 338; **at least one on 338 of 338** | — |
+| `alert_rate`, chosen: above the detector's own 99th percentile | 0 of 338, also with limits from development alone | 1% by construction |
+| `drift`, planned: 7 days against the training window, PSI ≥ 0.25 | demand 250, GFS temperature 320, price 361 of 365 | — |
+| `drift`, chosen: 28 days against the same season | demand 19, temperature 19 of 365 (5% by construction) | — |
+
+- **The alert-rate limits depend on the history they use.** The question round quoted a trial with development from October 2023 only: its limits fired on 10.1% of the holdout's days (three spells, all price volatility). Over each detector's whole scored development period, which begins in 2022, they fire on none.
+- **Postgres:** four of these aggregates at once, each with parallel workers, exhausted the container's 64 MB of `/dev/shm`; the metrics' queries run without parallel workers.

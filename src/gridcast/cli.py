@@ -764,6 +764,23 @@ def live_cycle_check(
         raise typer.Exit(code=1)
 
 
+@app.command("monitor-limits")
+def monitor_limits(region: Annotated[str, typer.Option(help="Region id")] = "VIC1") -> None:
+    """M7 step 5: recompute the alarm limits taken from the development and holdout outputs
+    and compare them with the config (read-only); fails if one differs."""
+    from gridcast.database.engine import get_engine
+    from gridcast.live import metrics
+
+    cfg = load_config()
+    computed = metrics.compute_limits(cfg, metrics.history(get_engine(), cfg, region))
+    held = metrics.configured_limits(cfg)
+    typer.echo(json.dumps(computed, indent=2))
+    if computed != held:
+        typer.echo(f"DIFFERS from configs/base.yaml: {json.dumps(held)}", err=True)
+        raise typer.Exit(1)
+    typer.echo("equal to configs/base.yaml")
+
+
 @app.command("live-status")
 def live_status(
     ticks: Annotated[int, typer.Option(help="How many recent ticks to show")] = 12,

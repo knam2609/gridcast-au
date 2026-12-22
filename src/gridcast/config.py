@@ -744,6 +744,72 @@ class WorkerConfig(BaseModel):
     era5_every_minutes: int = Field(gt=0)
 
 
+class RetrainOverdueConfig(BaseModel):
+    """A due retrain is overdue ``hours_after_era5`` after the stored ERA5 covers its cutoff,
+    or ``days_after_date`` after its date whatever ERA5 does (step 5: retrains wait 5-6 days
+    for ERA5, so the first plan's 6 hours after the date would open at every retrain)."""
+
+    hours_after_era5: float = Field(gt=0)
+    days_after_date: float = Field(gt=0)
+
+
+class DiskFreeConfig(BaseModel):
+    """The least free space (GB, 10^9 bytes) on the system disk and on the data root's."""
+
+    system: float = Field(gt=0)
+    data: float = Field(gt=0)
+
+
+class AccuracyLimitConfig(BaseModel):
+    window_days: int = Field(gt=0)
+    quantile: float = Field(gt=0, lt=1)  # of the holdout's rolling values
+    upper: float = Field(gt=0)  # MW
+
+
+class CoverageLimitConfig(BaseModel):
+    window_days: int = Field(gt=0)
+    quantiles: tuple[float, float]
+    lower: float = Field(gt=0, lt=1)
+    upper: float = Field(gt=0, lt=1)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> CoverageLimitConfig:
+        if not (self.quantiles[0] < self.quantiles[1] and self.lower < self.upper):
+            raise ValueError("live.monitor.coverage limits must be ordered")
+        return self
+
+
+class AlertRateLimitConfig(BaseModel):
+    window_days: int = Field(gt=0)
+    p: float = Field(gt=0, lt=1)
+    quantile: float = Field(gt=0, lt=1)  # of each detector's development and holdout values
+    upper: dict[str, float]  # detector -> share
+
+
+class DriftLimitConfig(BaseModel):
+    window_days: int = Field(gt=0)
+    season_days: int = Field(gt=0, le=182)
+    bins: int = Field(gt=1)
+    quantile: float = Field(gt=0, lt=1)  # of the holdout's daily values
+    upper: dict[str, float]  # input -> PSI
+
+
+class MonitorConfig(BaseModel):
+    """M7 step 5: the alarms' rules (m7_plan.md §2.5). The limits taken from the seen data are
+    recomputed and compared by ``gridcast monitor-limits``."""
+
+    dispatch_stale_minutes: int = Field(gt=0)
+    weather_stale_hours: float = Field(gt=0)
+    issue_late_minutes: int = Field(gt=0)
+    worker_silent_minutes: int = Field(gt=0)
+    retrain_overdue: RetrainOverdueConfig
+    disk_free_gb: DiskFreeConfig
+    accuracy: AccuracyLimitConfig
+    coverage: CoverageLimitConfig
+    alert_rate: AlertRateLimitConfig
+    drift: DriftLimitConfig
+
+
 class LiveConfig(BaseModel):
     """M7: the as-received layer after the holdout (docs/plans/m7_plan.md §2.2).
 
@@ -767,6 +833,7 @@ class LiveConfig(BaseModel):
     current_reports_url: str
     gfs_meta: GfsMetaConfig
     worker: WorkerConfig
+    monitor: MonitorConfig
 
     @field_validator("gfs_split_run_init")
     @classmethod

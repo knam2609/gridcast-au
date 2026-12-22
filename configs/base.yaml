@@ -439,6 +439,42 @@ live:
     tick_offset_seconds: 20
     archive_every_minutes: 60
     era5_every_minutes: 60
+  monitor:
+    # Step 5 (plan §2.5): the alarms' rules, fixed before go-live. The values marked "seen
+    # data" come from the development and holdout outputs: `gridcast monitor-limits`
+    # recomputes them and fails if one differs.
+    dispatch_stale_minutes: 15               # the newest stored dispatch interval's age
+    weather_stale_hours: 12                  # since a GFS run last became usable
+    issue_late_minutes: 10                   # an issue time not published this long after it
+    worker_silent_minutes: 15                # the host watcher: no tick recorded
+    retrain_overdue: {hours_after_era5: 6, days_after_date: 10}
+    disk_free_gb: {system: 15, data: 20}
+    accuracy:                                # C's pooled MAE (MW), targets of the last 7 days
+      window_days: 7
+      quantile: 0.95                         # of the holdout's rolling values
+      upper: 407.7                           # seen data
+    coverage:                                # the served 80% interval, the same pairs
+      window_days: 7
+      quantiles: [0.025, 0.975]
+      lower: 0.6431                          # seen data
+      upper: 0.9038                          # seen data
+    alert_rate:                              # per calibrated v2 detector, share with p <= 0.01
+      window_days: 28
+      p: 0.01
+      quantile: 0.99                         # of development and holdout together
+      upper:                                 # seen data
+        demand_level: 0.0661
+        demand_residual_short: 0.0278
+        demand_residual_dayahead: 0.0366
+        price_level: 0.0565
+        price_volatility: 0.0505
+        robust_distance: 0.0889
+    drift:                                   # PSI against the same season of the training window
+      window_days: 28
+      season_days: 30
+      bins: 10
+      quantile: 0.95                         # of the holdout's daily values
+      upper: {demand: 0.514, temperature: 0.495}  # seen data; shown, never notified
 
 weather:
   # Hourly weather for population-weighted regional features (M2). Values come from

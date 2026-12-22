@@ -2,6 +2,12 @@
 
 Read this, then [`m7_plan.md`](m7_plan.md). For the M6 history, see [`m6_handoff.md`](m6_handoff.md) and [`m6_plan.md`](m6_plan.md).
 
+> **Update, 2026-12-23 (step 5 started: its question round and 5a; branch `m7-step5-monitoring`; local, not pushed):**
+> - **Do not run `make live-install` yet:** step 5 is built in the worker's worktree (`../gridcast-au-live`), which is no longer pinned at a commit.
+> - **The user chose every recommendation** (plan §1, "Decided in step 5"): `alert_rate`, `drift`, `weather_stale` and `retrain_overdue` were re-specified, because the planned rules would have fired on healthy data (spike §9).
+> - **Built:** the daily metrics and their limits (`gridcast monitor-limits`).
+> - **Next:** 5b to 5e (plan §4, step 5).
+
 > **Update, 2026-12-21 (step 4a: the feeds worker; local, not pushed):**
 > - **Built:** `gridcast live-worker` (feeds only), `gridcast live-status`, migration 0011 (`live_ticks`), the GFS handover and the 6-hour refetch, `scripts/live/` and `make live-worktree`, `live-install`, `live-uninstall`, `live-status`, `live-logs` (plan §4, step 4a).
 > - **A trial tick** against the emptied test database with the real sources: every step ok, 745 s from empty.
