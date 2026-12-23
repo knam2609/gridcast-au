@@ -95,6 +95,15 @@
 
 Defaults, not asked: `disk_low` (the system disk filled on 2026-12-21, step 4b); the daily alarms act on the newest complete NEM day only, so the backfill's past days open none; every alarm but `drift` is notified.
 
+**Decided in step 6's question round (2026-12-23).** The user chose the recommendation on the alert limits, O5 and go-live, and a stricter course than the recommended one on macOS. Nothing after 30 Sep 2026 was read beyond row counts.
+
+| Topic | Found | Decision |
+|---|---|---|
+| `alert_rate`'s history | The 10.1% quoted in step 5's round came from another rule: limits from development alone, from October 2023. With the rule as decided (development and holdout together), the limits fire on none of the 338 holdout days, whether the history starts in 2022 or in October 2023 (spike §9) | **Kept as built:** the whole scored history. The price detectors' limits include 2022's crisis, so an alarm there means something rarer. Rejected: from October 2023 (price limits about 18% lower); development only from October 2023 (34 of 338 holdout days, all price volatility) |
+| macOS during P | The Mac installs macOS updates by itself, 27.3.1 is waiting, FileVault holds a restarted Mac at the login window, and Docker does not start at login. C, QR and CQR's holdout runs were made on 27.2 and reproduced on 27.2.1 (O2); 27.3.1 is untested. LightGBM loads Homebrew's `libomp` (23.1.5), which `uv.lock` does not pin | **Update to 27.3.1 before go-live, then hold it.** Before: the database, the artifacts and the environment backed up, and O2 made repeatable on isolated copies (`gridcast o2-repeat`), the live model batch only read. After: O2 repeated in full (C, QR, CQR, v2); **any failed check blocks go-live** and is reported. Then automatic macOS installs off, background security updates on, Docker at login, FileVault kept, and recovery after a restart verified. Until the judgment, each critical security update is reviewed on its own, installed by hand at a chosen time, followed by O2's repeat, and listed with every other change of the environment (`libomp` included). Automatic updates return after the judgment. Rejected: staying on 27.2.1 (recommended); automatic updates |
+| O5 | It passed at `fca470a`; two fixes to the cycle's, the backfill's and the weather loader's code came after | **Run again at the go-live commit;** go-live waits for a pass. The report shows both runs and why there are two |
+| Go-live and the clock | About 4,000 issue times to backfill, 1.5 to 2.5 hours by step 4's trials | **As soon as the checks above pass,** run by Claude, stopping at any failure. **The clock starts at the first NEM midnight at least 7 full days after the first live cycle's issue time,** whatever happens in the burn-in |
+
 ## 2. Design
 
 ### 2.1 The cycle

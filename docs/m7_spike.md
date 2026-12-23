@@ -292,4 +292,13 @@ Run on 2026-12-23, before the monitoring was built: `uv run python scripts/spike
 | `drift`, chosen: 28 days against the same season | demand 19, temperature 19 of 365 (5% by construction) | — |
 
 - **The alert-rate limits depend on the history they use.** The question round quoted a trial with development from October 2023 only: its limits fired on 10.1% of the holdout's days (three spells, all price volatility). Over each detector's whole scored development period, which begins in 2022, they fire on none.
+- **Corrected on 2026-12-23 (step 6):** that comparison changed two things at once, the history and the sample. The 10.1% (34 days) belongs to limits from development alone. With development and holdout together, as decided, the holdout days on which at least one limit is passed, of 338, are:
+
+  | History from | Development and holdout | Development only |
+  |---|---|---|
+  | 2022 (as built) | 0 | 0 |
+  | January 2023 | 1 | 34 |
+  | October 2023 | 0 | 34 |
+
+  From October 2023 the price limits would be 0.0464 (level) and 0.0410 (volatility) instead of 0.0565 and 0.0505.
 - **Postgres:** four of these aggregates at once, each with parallel workers, exhausted the container's 64 MB of `/dev/shm`; the metrics' queries run without parallel workers.
