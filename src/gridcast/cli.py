@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
@@ -560,6 +561,58 @@ def live_continuity_streams(
     typer.echo(f"O2, the continuous CQR and v2 runs: {'PASS' if outcome.passed else 'FAIL'}")
     _print_outcome(outcome)
     if not outcome.passed:
+        raise typer.Exit(code=1)
+
+
+@app.command("o2-repeat")
+def o2_repeat(
+    work: Annotated[
+        Path | None, typer.Option(help="Folder for the copies; default beside the data root")
+    ] = None,
+    point_only: Annotated[
+        bool, typer.Option("--point-only", help="Stop after C's refit: QR is not refitted")
+    ] = False,
+    together: Annotated[
+        bool, typer.Option("--together", help="Run both commands at once (about 11 GB of memory)")
+    ] = False,
+) -> None:
+    """M7 step 6: repeat O2's exact-match checks on isolated copies of the database and the
+    stored outputs, after a change of the environment. The live model batch is only read."""
+    from gridcast.database.engine import get_engine
+    from gridcast.live.o2_repeat import RepeatRefused, run_repeat
+
+    cfg = load_config()
+    sha = _live_preflight(cfg)
+    root = cfg.data_root()
+    folder = work or root.parent / "o2_repeat"
+    try:
+        result = run_repeat(
+            get_engine(), cfg, folder, sha, point_only=point_only, together=together
+        )
+    except RepeatRefused as exc:
+        typer.echo(f"REFUSED: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    env = result["environment"]
+    out = root / "live" / "o2_repeat" / f"{result['started']}_{sha[:7]}_{env['macos_build']}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, indent=2, default=str) + "\n")
+    for job in result["jobs"].values():
+        if "point_only" in job:
+            typer.echo(f"  lgbm_C: {'PASS' if job['point_only']['passed'] else 'FAIL'}")
+        for name, model in job.get("models", {}).items():
+            for check, c in (model["checks"] or {}).items():
+                typer.echo(f"  {name} {check}: {'PASS' if c['passed'] else 'FAIL'}")
+                for m in c.get("mismatches", []):
+                    typer.echo(f"    - {m}")
+    for name, arrays in result["cqr_states_differing"].items():
+        typer.echo(f"  {name}: {'equal' if not arrays else 'differs in ' + ', '.join(arrays)}")
+    typer.echo(f"  live model batch untouched: {result['live_batch_untouched']}")
+    typer.echo(
+        f"{'PASS' if result['passed'] else 'FAIL'}: {result['scope']} on macOS {env['macos']} "
+        f"({env['macos_build']}), {result['seconds']:.0f} s; stored in {out}"
+    )
+    if not result["passed"]:
+        typer.echo(f"the copies are kept: {folder}, databases gridcast_o2repeat_*", err=True)
         raise typer.Exit(code=1)
 
 
