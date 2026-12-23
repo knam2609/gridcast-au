@@ -6,7 +6,8 @@ Read this, then [`m7_plan.md`](m7_plan.md). For the M6 history, see [`m6_handoff
 > - **Since step 5:** PR #8 merged (`93e1d8a`); the main database is at migration 0013; the worker (feeds only) and the watcher run from the worktree `gridcast-au-live`, pinned at `6999cec`. That folder is the running worker's code: never edit it or switch its branch; develop in the main checkout and move it with `make live-worktree`.
 > - **Decided** (plan §1, "Decided in step 6"): the alert limits stay; macOS goes to 27.3.1 before go-live, with O2 repeated in full afterwards; O5 runs again at the go-live commit; go-live follows as soon as these pass.
 > - **Backup** (`<data root>/backups/pre_macos_27.3.1_20261223/`): the database dump (read back in full), the artifacts (every file's SHA-256 equal to its source's), the environment (`.venv`, Python, `libomp`), the git history and the agents' files. It is on the same drive as the originals, and `.env` is not in it.
-> - **Order from here:** `gridcast o2-repeat --point-only` on 27.2.1 (the repeat itself proven) → the user installs 27.3.1 → `gridcast o2-repeat` in full → the settings and the restart test → O5 again → `gridcast live-backfill` → the worker in `full` mode.
+> - **Done:** `gridcast o2-repeat --point-only` on 27.2.1: C, CQR and v2 pass on the copies (plan §4, step 6).
+> - **Order from here:** the user installs 27.3.1 → `gridcast o2-repeat` in full → the settings and the restart test → O5 again → `gridcast live-backfill` → the worker in `full` mode.
 
 > **Update, 2026-12-23 (step 5: monitoring, 5a to 5e; all of M7 so far is in PR #8, branch `m7-step5-monitoring`):**
 > - **The PR's automated review found two faults in step 4's recovery code** (a GFS run stored in part, an interrupted save of the CQR states); both are fixed (plan §4, end of step 5).

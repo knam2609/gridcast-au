@@ -567,7 +567,8 @@ def live_continuity_streams(
 @app.command("o2-repeat")
 def o2_repeat(
     work: Annotated[
-        Path | None, typer.Option(help="Folder for the copies; default beside the data root")
+        Path | None,
+        typer.Option(help="New folder for the copies and logs; default beside the data root"),
     ] = None,
     point_only: Annotated[
         bool, typer.Option("--point-only", help="Stop after C's refit: QR is not refitted")
@@ -578,13 +579,15 @@ def o2_repeat(
 ) -> None:
     """M7 step 6: repeat O2's exact-match checks on isolated copies of the database and the
     stored outputs, after a change of the environment. The live model batch is only read."""
+    import pandas as pd
+
     from gridcast.database.engine import get_engine
     from gridcast.live.o2_repeat import RepeatRefused, run_repeat
 
     cfg = load_config()
     sha = _live_preflight(cfg)
     root = cfg.data_root()
-    folder = work or root.parent / "o2_repeat"
+    folder = work or root.parent / "o2_repeat" / f"{pd.Timestamp.now(tz='UTC'):%Y%m%dT%H%M%SZ}"
     try:
         result = run_repeat(
             get_engine(), cfg, folder, sha, point_only=point_only, together=together
