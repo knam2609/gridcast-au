@@ -29,7 +29,7 @@ from gridcast.live.continuation import live_batches
 from gridcast.live.cycle import ISSUE_MINUTES, find_post_runs, last_published
 from gridcast.live.forecast import stored_retrains
 from gridcast.live.retrains import due_retrain
-from gridcast.live.weather import RULE_LIVE, _values_differ
+from gridcast.live.weather import LIVE_RULES, _values_differ
 from gridcast.live.worker import Mode, StepOutcome
 from gridcast.logs import get_logger
 
@@ -94,7 +94,7 @@ def weather_stale(engine: Engine, cfg: AppConfig, now: pd.Timestamp) -> Check:
 
 
 def weather_revised(engine: Engine, now: pd.Timestamp) -> Check:
-    """Runs stored under the live rule whose refetch in the last 24 h differs from them."""
+    """Runs stored under a live rule whose refetch in the last 24 h differs from them."""
     has_value = " OR ".join(f"f.{v} IS NOT NULL" for v in WEATHER_VARIABLES)
     with engine.connect() as conn:
         rows = conn.execute(
@@ -105,7 +105,8 @@ def weather_revised(engine: Engine, now: pd.Timestamp) -> Check:
                 LEFT JOIN weather_forecasts t USING (model, site_id, offset_days, valid_time)
                 WHERE f.purpose = 'refetch' AND f.fetched_at > :since AND f.fetched_at <= :now
                   AND EXISTS (SELECT 1 FROM weather_forecasts s WHERE s.model = f.model
-                              AND s.run_init = f.run_init AND s.availability_rule = :rule)
+                              AND s.run_init = f.run_init
+                              AND s.availability_rule = ANY(:rules))
                   AND ((t.valid_time IS NULL AND ({has_value}))
                        OR (t.valid_time IS NOT NULL AND ({_values_differ("f", "t")})))
                 GROUP BY f.run_init ORDER BY f.run_init
@@ -114,7 +115,7 @@ def weather_revised(engine: Engine, now: pd.Timestamp) -> Check:
             {
                 "since": (now - REVISED_FOR).to_pydatetime(),
                 "now": now.to_pydatetime(),
-                "rule": RULE_LIVE,
+                "rules": list(LIVE_RULES),
             },
         ).all()
     detail = {"runs": {str(_utc(r.run_init)): int(r.keys) for r in rows}}

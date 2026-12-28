@@ -10,11 +10,13 @@ published:
 * **backfill** (source ``open_meteo_backfill``, rule ``fixed_8h``): runs at least
   ``live.backfill_min_run_age_hours`` old at the fetch, stored with
   ``available_at = run_init + live.backfill_delay_hours``;
-* **live** (source ``open_meteo_live``, rule ``meta_30min``): every check reads both GFS
+* **live** (source ``open_meteo_live``, rule ``meta_30min_9h``): every check reads both GFS
   domains' ``meta.json`` and records when each first listed a run (``gfs_run_listings``). A
   run is stored once both domains have listed it, or a later run, for
   ``live.gfs_meta.wait_minutes``, and never before ``run_init + min_delay_hours``, with
-  ``available_at`` = the time of that check.
+  ``available_at`` = the time of that check. Rows with the rule ``meta_30min`` were stored
+  before step 6 (2026-12-28), when the minimum was 6 h; two of those runs were stored before
+  the API had switched, and migration 0014 replaced them with their refetch.
 
 **The handover** (step 4, §1 "Decided in step 4"): the live poller starts before go-live. A run
 usable under the backfill's rule by the poller's first metadata read (the earliest listing
@@ -73,7 +75,8 @@ SOURCE_BACKFILL = "open_meteo_backfill"
 SOURCE_LIVE = "open_meteo_live"
 SOURCE_JUDGMENT = "open_meteo_judgment"
 RULE_BACKFILL = "fixed_8h"
-RULE_LIVE = "meta_30min"
+RULE_LIVE = "meta_30min_9h"
+LIVE_RULES = ("meta_30min", RULE_LIVE)  # with the rule used before step 6's 9 h minimum
 Purpose = Literal["refetch", "judgment"]
 HOUR = pd.Timedelta(hours=1)
 FORECAST_KEY = ("model", "site_id", "offset_days", "valid_time")
@@ -477,7 +480,7 @@ def store_live_runs(
 
 
 def due_refetches(engine: Engine, cfg: AppConfig, now: pd.Timestamp) -> list[pd.Timestamp]:
-    """Runs stored under the live rule at least ``refetch_after_hours`` before ``now`` (by
+    """Runs stored under a live rule at least ``refetch_after_hours`` before ``now`` (by
     ``available_at``, the time of the check that stored them) and not refetched yet (the
     ``weather_revised`` alarm's input)."""
     cut = now - pd.Timedelta(hours=cfg.live.gfs_meta.refetch_after_hours)
@@ -487,7 +490,7 @@ def due_refetches(engine: Engine, cfg: AppConfig, now: pd.Timestamp) -> list[pd.
                 """
                 SELECT DISTINCT f.run_init
                 FROM weather_forecasts f
-                WHERE f.availability_rule = :rule AND f.available_at <= :cut
+                WHERE f.availability_rule = ANY(:rules) AND f.available_at <= :cut
                   AND NOT EXISTS (
                       SELECT 1 FROM weather_forecast_fetches x
                       WHERE x.model = f.model AND x.run_init = f.run_init
@@ -495,7 +498,7 @@ def due_refetches(engine: Engine, cfg: AppConfig, now: pd.Timestamp) -> list[pd.
                 ORDER BY f.run_init
                 """
             ),
-            {"rule": RULE_LIVE, "cut": cut.to_pydatetime()},
+            {"rules": list(LIVE_RULES), "cut": cut.to_pydatetime()},
         ).all()
     return [pd.Timestamp(r.run_init).tz_convert("UTC") for r in rows]
 

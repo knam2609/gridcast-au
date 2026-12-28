@@ -425,12 +425,13 @@ live:
   current_reports_url: https://nemweb.com.au/Reports/Current/DispatchIS_Reports/
   gfs_meta:
     # Step 1 (2026-12-19): store a run 30 minutes after both domains' metadata list it,
-    # checked every 5 minutes, never before run_init + 6 h; available_at = that check.
+    # checked every 5 minutes; available_at = that check. Never before run_init + 9 h
+    # (step 6, 2026-12-28; 6 h until then stored 2 of 21 runs before the API had switched).
     domains: [ncep_gfs013, ncep_gfs025]
     url: https://api.open-meteo.com/data/{domain}/static/meta.json
     check_every_minutes: 5
     wait_minutes: 30
-    min_delay_hours: 6
+    min_delay_hours: 9
     refetch_after_hours: 6                   # step 1: the weather_revised refetch
   worker:
     # Step 4: one tick every 5 minutes, 20 s after the boundary (a dispatch file is listed

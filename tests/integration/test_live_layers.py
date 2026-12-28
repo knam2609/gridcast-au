@@ -1,4 +1,5 @@
-"""M7 step 2: migration 0010 (the as-received and official layers, the fetch logs)."""
+"""M7: migrations 0010 (step 2: the as-received and official layers, the fetch logs) and 0014
+(step 6: the live weather rule's 9-hour minimum)."""
 
 from __future__ import annotations
 
@@ -138,6 +139,117 @@ def test_migration_moves_m2s_runs_after_the_split(
         eng.dispose()
 
 
+EARLY = (dt.datetime(2026, 12, 24, 18, tzinfo=UTC), dt.datetime(2026, 12, 25, 0, tzinfo=UTC))
+STORED = f"run_init, offset_days, valid_time, available_at, availability_rule, {VARS}"
+STORED += ", ingestion_run_id"
+
+
+def _insert_refetch(conn, run: dt.datetime, rid: int, at: dt.datetime, value: float) -> None:  # type: ignore[no-untyped-def]
+    for k in (1, 2):
+        conn.execute(
+            text(
+                "INSERT INTO weather_forecast_fetches (model, site_id, offset_days, valid_time, "
+                "run_init, purpose, temperature_2m, ingestion_run_id, fetched_at) VALUES "
+                "('gfs_seamless', 'melbourne', :k, :valid, :run, 'refetch', :v, :rid, :at)"
+            ),
+            {"k": k, "valid": run + dt.timedelta(hours=24 * k), "run": run, "v": value,
+             "rid": rid, "at": at},
+        )  # fmt: skip
+
+
+def _early_runs(eng: Engine, refetched: tuple[dt.datetime, ...]) -> tuple[int, int]:
+    """The two runs migration 0014 replaces and one it keeps, stored at 6.5 h under the rule
+    before it; the runs in ``refetched`` also have a refetch at 12.5 h."""
+    cfg = load_config()
+    with eng.begin() as conn:
+        ensure_regions(conn, cfg)
+        ensure_weather_sites(conn, cfg)
+        month = dt.date(2026, 12, 1)
+        first = start_ingestion_run(conn, "open_meteo_live", "weather_forecasts", month)
+        again = start_ingestion_run(conn, "open_meteo_live", "weather_forecast_fetches", month)
+        for run in (EARLY[0] - dt.timedelta(hours=6), *EARLY):
+            for k in (1, 2):
+                _insert_forecast(conn, run, first, delay_h=6.5, rule="meta_30min", offset=k)
+        for run in refetched:
+            _insert_refetch(conn, run, again, run + dt.timedelta(hours=12.5), 21.5)
+    return first, again
+
+
+def test_migration_0014_replaces_the_runs_stored_too_early(
+    scratch: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = EARLY[0] - dt.timedelta(hours=6)
+    _alembic(scratch, monkeypatch, "0013")
+    eng = create_engine(scratch, connect_args={"options": "-c timezone=UTC"})
+    try:
+        first, again = _early_runs(eng, (kept, *EARLY))
+        stored = text(f"SELECT {STORED} FROM weather_forecasts ORDER BY run_init, offset_days")
+        with eng.connect() as conn:
+            before = conn.execute(stored).all()
+        _alembic(scratch, monkeypatch, "0014")
+        with eng.connect() as conn:
+            after = conn.execute(stored).all()
+            moved = conn.execute(
+                text(
+                    "SELECT run_init, offset_days, temperature_2m, ingestion_run_id, fetched_at "
+                    "FROM weather_forecast_fetches WHERE purpose = 'early_fetch' "
+                    "ORDER BY run_init, offset_days"
+                )
+            ).all()
+        assert after[:2] == before[:2]  # the run that is not one of the two
+        # the refetched values, usable from the refetch and with its lineage
+        assert [
+            (r.run_init, r.offset_days, r.temperature_2m, r.available_at, r.ingestion_run_id)
+            for r in after[2:]
+        ] == [
+            (run, k, 21.5, run + dt.timedelta(hours=12.5), again) for run in EARLY for k in (1, 2)
+        ]
+        assert {r.availability_rule for r in after} == {"meta_30min"}
+        # the first copies are kept, with the time and lineage they were stored with
+        assert [tuple(r) for r in moved] == [
+            (run, k, 20.5, first, run + dt.timedelta(hours=6.5)) for run in EARLY for k in (1, 2)
+        ]
+        # the rows are protected again
+        _refused(eng, "DELETE FROM weather_forecasts WHERE run_init = :r", {"r": EARLY[0]})
+        _refused(eng, "DELETE FROM weather_forecast_fetches")
+
+        with eng.begin() as conn:  # a row under the new rule goes back to the old label
+            _insert_forecast(
+                conn, EARLY[1] + dt.timedelta(hours=6), first, delay_h=9, rule="meta_30min_9h"
+            )
+        _alembic(scratch, monkeypatch, "0013", down=True)
+        with eng.connect() as conn:
+            back = conn.execute(stored).all()
+            purposes = conn.execute(
+                text("SELECT purpose, count(*) AS n FROM weather_forecast_fetches GROUP BY 1")
+            ).all()
+        assert back[:6] == before
+        assert [r.availability_rule for r in back[6:]] == ["meta_30min"]
+        assert [tuple(r) for r in purposes] == [("refetch", 6)]
+        _refused(eng, "DELETE FROM weather_forecasts WHERE run_init = :r", {"r": EARLY[0]})
+    finally:
+        eng.dispose()
+
+
+def test_migration_0014_refuses_a_run_it_cannot_replace(
+    scratch: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _alembic(scratch, monkeypatch, "0013")
+    eng = create_engine(scratch, connect_args={"options": "-c timezone=UTC"})
+    try:
+        _early_runs(eng, (EARLY[0],))
+        with pytest.raises(DBAPIError, match="no refetch to replace it"):
+            _alembic(scratch, monkeypatch, "0014")
+        with eng.connect() as conn:  # nothing changed
+            n = conn.execute(text("SELECT count(*) FROM weather_forecasts")).scalar()
+            moved = conn.execute(
+                text("SELECT count(*) FROM weather_forecast_fetches WHERE purpose <> 'refetch'")
+            ).scalar()
+        assert (n, moved) == (6, 0)
+    finally:
+        eng.dispose()
+
+
 @pytest.fixture
 def layer_db(db: Engine) -> Engine:
     cfg = load_config()
@@ -203,6 +315,9 @@ def test_gfs_rows_follow_their_rule(layer_db: Engine) -> None:
             rule="meta_30min",
             available_at=SPLIT + dt.timedelta(hours=13, minutes=45),
         )
+        _insert_forecast(
+            conn, SPLIT + dt.timedelta(hours=6), rid, delay_h=9, rule="meta_30min_9h", offset=2
+        )
     bad = [
         dict(run_init=SPLIT + dt.timedelta(hours=12), rule=None),  # fixed_6h after the split
         dict(run_init=before - dt.timedelta(hours=6), delay_h=8, rule="fixed_8h"),  # before it
@@ -212,6 +327,7 @@ def test_gfs_rows_follow_their_rule(layer_db: Engine) -> None:
             rule="meta_30min",
             available_at=SPLIT + dt.timedelta(hours=17, minutes=55),
         ),
+        dict(run_init=SPLIT + dt.timedelta(hours=12), delay_h=8.99, rule="meta_30min_9h"),
         dict(run_init=SPLIT + dt.timedelta(hours=12), rule="fixed_7h"),
     ]
     for kwargs in bad:

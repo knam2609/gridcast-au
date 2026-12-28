@@ -67,8 +67,12 @@ def test_feeds_ticks_store_every_feed_and_are_recorded(db: Engine, tmp_path: Pat
     second = worker.run_tick(feeds, "feeds", clock)
     steps2 = {s.name: s.detail for s in second.steps}
     assert "dispatch_archive" not in steps2 and "era5" not in steps2  # hourly
-    assert steps2["gfs_live"] == {"runs": ["2026-10-03T06:00:00+00:00"], "inserted": 60}
+    assert steps2["gfs_live"]["runs"] == []  # under 9 h after its initialisation
     worker.record_tick(db, second, "abc1234")
+
+    clock.t = pd.Timestamp("2026-10-03 15:00:20", tz=UTC)
+    nine = {s.name: s.detail for s in worker.run_tick(feeds, "feeds", clock).steps}
+    assert nine["gfs_live"] == {"runs": ["2026-10-03T06:00:00+00:00"], "inserted": 60}
 
     clock.t = pd.Timestamp("2026-10-04 01:00:20", tz=UTC)
     third = {s.name: s.detail for s in worker.run_tick(feeds, "feeds", clock).steps}

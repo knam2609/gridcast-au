@@ -144,7 +144,9 @@ def test_live_rule_waits_for_both_domains_after_the_handover(
     t3 = pd.Timestamp(f"{d} 13:30", tz=UTC)
     record_listings(db, cfg, client, now=t3)
     assert due_live_runs(db, cfg, t3 + 29 * MIN) == []  # listed less than 30 minutes ago
-    t4 = t3 + 30 * MIN
+    assert due_live_runs(db, cfg, t3 + 30 * MIN) == []  # under 9 h after its initialisation
+    t4 = pd.Timestamp(f"{d} 15:00", tz=UTC)
+    assert due_live_runs(db, cfg, t4 - MIN) == []
     due = due_live_runs(db, cfg, t4)
     assert due == [pd.Timestamp(f"{d} 06:00", tz=UTC)]
     load = store_live_runs(db, cfg, client, t4, due)
@@ -152,7 +154,7 @@ def test_live_rule_waits_for_both_domains_after_the_handover(
     assert _rows(db, "SELECT DISTINCT source FROM ingestion_runs WHERE source = :s", s=SOURCE_LIVE)
 
     # A day later the backfill stores the handover's runs at 8 h, and none after them.
-    t5 = pd.Timestamp("2026-10-05 01:00", tz=UTC)
+    t5 = pd.Timestamp("2026-10-05 03:00", tz=UTC)
     loads = backfill_gfs(db, cfg, client, now=t5)
     assert [r for x in loads for r in x.runs] == [
         pd.Timestamp("2026-10-03 18:00", tz=UTC),
@@ -164,6 +166,7 @@ def test_live_rule_waits_for_both_domains_after_the_handover(
     # listed, and stored late.
     fake.meta = {k: pd.Timestamp(f"{d} 18:00", tz=UTC) for k in fake.meta}
     record_listings(db, cfg, client, now=t5)
+    assert due_live_runs(db, cfg, t5 + 29 * MIN) == []  # past 9 h, listed under 30 min ago
     due = due_live_runs(db, cfg, t5 + 30 * MIN)
     assert due == [pd.Timestamp(f"{d} 12:00", tz=UTC), pd.Timestamp(f"{d} 18:00", tz=UTC)]
     store_live_runs(db, cfg, client, t5 + 30 * MIN, due)
@@ -212,16 +215,16 @@ def test_a_partly_stored_run_is_completed_and_never_blocks_later_runs(
         return {pd.Timestamp(x.available_at): x.n for x in rows}
 
     assert tick(pd.Timestamp("2026-10-04 10:40", tz=UTC), r1)[1] == 0  # sets the handover
-    t1 = pd.Timestamp("2026-10-04 13:30", tz=UTC)
+    t1 = pd.Timestamp("2026-10-04 15:00", tz=UTC)
     fake.hole = "2026-10-05T08:00"  # one hour of r1, missing at the five sites
     assert tick(t1, r1) == ([r1], 55)
     # Still missing five minutes later, the other values revised: the stored rows stay.
     fake.bump = 0.5
     assert tick(t1 + 5 * MIN, r1) == ([r1], 0)
     assert times(r1) == {t1: 55}
-    # The next run, due 30 minutes after it is listed, is stored although the first still has
-    # its hole.
-    t2 = pd.Timestamp("2026-10-04 19:00", tz=UTC)
+    # The next run, listed 30 minutes before its 9-hour mark, is stored at it although the
+    # first still has its hole.
+    t2 = pd.Timestamp("2026-10-04 21:00", tz=UTC)
     assert tick(t2 - 30 * MIN, r2) == ([r1], 0)
     assert tick(t2, r2) == ([r1, r2], 60)
     assert times(r2) == {t2: 60}
@@ -240,7 +243,7 @@ def test_a_run_with_a_lasting_hole_is_let_go_once_it_holds_no_future_hour(
     run = pd.Timestamp("2026-10-04 06:00", tz=UTC)
     fake.meta = dict.fromkeys(cfg.live.gfs_meta.domains, run)
     record_listings(db, cfg, client, now=pd.Timestamp("2026-10-04 10:40", tz=UTC))
-    t1 = pd.Timestamp("2026-10-04 13:30", tz=UTC)
+    t1 = pd.Timestamp("2026-10-04 15:00", tz=UTC)
     fake.hole = "2026-10-05T08:00"
     store_live_runs(db, cfg, client, t1, [run])
     last = pd.Timedelta(days=max(cfg.weather.forecasts.offsets_days)) + 5 * H  # its last hour

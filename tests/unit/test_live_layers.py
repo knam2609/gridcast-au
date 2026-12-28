@@ -20,8 +20,10 @@ from gridcast.live.layers import (
     guard_before_layer,
     split_run_init,
 )
+from gridcast.live.weather import RULE_LIVE
 
 MIGRATION = PROJECT_ROOT / "sql" / "schema" / "0010_live_layers.up.sql"
+RULE_MIGRATION = PROJECT_ROOT / "sql" / "schema" / "0014_weather_rule.up.sql"
 UTC = dt.UTC
 
 
@@ -49,8 +51,11 @@ def test_migration_uses_the_configured_boundaries() -> None:
     assert f"'interval_end', '{first_interval_end(cfg):%Y-%m-%d %H:%M}+00'" in sql
     assert f"'valid_time', '{first_issue_time(cfg):%Y-%m-%d %H:%M}+00'" in sql
     assert f"available_at = run_init + interval '{cfg.live.backfill_delay_hours:g} hours'" in sql
-    meta = f"available_at >= run_init + interval '{cfg.live.gfs_meta.min_delay_hours:g} hours'"
-    assert meta in sql
+    # The live rule's minimum was 6 h until migration 0014, which adds the rule in use.
+    assert "WHEN 'meta_30min' THEN available_at >= run_init + interval '6 hours'" in sql
+    minimum = f"interval '{cfg.live.gfs_meta.min_delay_hours:g} hours'"
+    rule = f"WHEN '{RULE_LIVE}' THEN available_at >= run_init + {minimum}"
+    assert rule in RULE_MIGRATION.read_text()
 
 
 @pytest.mark.parametrize(

@@ -1,13 +1,14 @@
 -- Forecast rows whose run time or availability time disagrees with their rule. Guards the
 -- leakage-critical timestamps.
 --   run_init = floor(valid_time - offset_days x 24 h) to the run cadence (from 00:00 UTC);
---   availability_rule (M7, migration 0010):
---     fixed_6h   (M2)            available_at = run_init + the M2 publication delay
---     fixed_8h   (M7 backfill)   available_at = run_init + the backfill delay
---     meta_30min (M7 live)       available_at >= run_init + the live minimum delay, and
---                                >= the wait after every GFS domain listed the run, when
---                                each did (a run whose listing was missed is stored later,
---                                after a later run's listing; not checked here)
+--   availability_rule (M7, migrations 0010 and 0014):
+--     fixed_6h      (M2)            available_at = run_init + the M2 publication delay
+--     fixed_8h      (M7 backfill)   available_at = run_init + the backfill delay
+--     meta_30min_9h (M7 live)       available_at >= run_init + the live minimum delay, and
+--                                   >= the wait after every GFS domain listed the run, when
+--                                   each did (a run whose listing was missed is stored later,
+--                                   after a later run's listing; not checked here)
+--     meta_30min    (M7 live, until 28 Dec 2026)  the same with a minimum of 6 h
 WITH expected AS (
     SELECT f.site_id, f.offset_days, f.valid_time, f.run_init, f.available_at,
            f.availability_rule,
@@ -37,9 +38,12 @@ judged AS (
                WHEN 'fixed_8h' THEN e.expected_run_init
                    + make_interval(secs => CAST(:backfill_delay_seconds AS float8))
            END AS expected_available_at,
-           CASE WHEN e.availability_rule = 'meta_30min' THEN greatest(
+           CASE WHEN e.availability_rule IN ('meta_30min', 'meta_30min_9h') THEN greatest(
                e.expected_run_init
-                   + make_interval(secs => CAST(:live_min_delay_seconds AS float8)),
+                   + CASE e.availability_rule
+                         WHEN 'meta_30min' THEN interval '6 hours'
+                         ELSE make_interval(secs => CAST(:live_min_delay_seconds AS float8))
+                     END,
                CASE WHEN l.n_domains = cardinality(CAST(:gfs_domains AS text[]))
                     THEN l.listed_at + make_interval(mins => CAST(:live_wait_minutes AS int))
                END
@@ -52,6 +56,7 @@ SELECT site_id, offset_days, valid_time, run_init, available_at, availability_ru
 FROM judged
 WHERE run_init <> expected_run_init
    OR (availability_rule IN ('fixed_6h', 'fixed_8h') AND available_at <> expected_available_at)
-   OR (availability_rule = 'meta_30min' AND available_at < earliest_available_at)
-   OR availability_rule NOT IN ('fixed_6h', 'fixed_8h', 'meta_30min')
+   OR (availability_rule IN ('meta_30min', 'meta_30min_9h')
+       AND available_at < earliest_available_at)
+   OR availability_rule NOT IN ('fixed_6h', 'fixed_8h', 'meta_30min', 'meta_30min_9h')
 ORDER BY valid_time, site_id, offset_days;

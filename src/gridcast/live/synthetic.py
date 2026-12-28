@@ -40,7 +40,8 @@ ERA5_LAG = pd.Timedelta(days=5)
 LEADS = (1, 12, 72, 144, 216, 288)
 SHA = "synthetic"
 # Hours from initialisation to storage under the live rule (both domains' metadata, then 30
-# minutes) of the 12 runs step 1 timed (docs/m7_spike.md §2.1), used in turn.
+# minutes) of the 12 runs step 1 timed (docs/m7_spike.md §2.1), used in turn, and never less
+# than the configured minimum.
 GFS_DELAYS = (8.50, 8.50, 8.00, 7.50, 7.34, 6.68, 8.68, 8.01, 8.84, 6.51, 7.34, 6.84)
 
 _HOURS = "(extract(epoch FROM {t}) / 3600.0)"
@@ -179,11 +180,14 @@ class World:
 
     def _gfs_runs(self, lo: pd.Timestamp, hi: pd.Timestamp) -> list[tuple[pd.Timestamp, float]]:
         """The runs that become usable in (lo, hi], with their delays."""
-        first = (lo - pd.Timedelta(hours=9)).floor(RUN_EVERY)
+        longest = max(*GFS_DELAYS, self.cfg.live.gfs_meta.min_delay_hours)
+        first = (lo - pd.Timedelta(hours=longest)).floor(RUN_EVERY)
         out = []
         for run in pd.date_range(first, hi, freq=RUN_EVERY):
             k = int((run - pd.Timestamp(0, tz="UTC")) // RUN_EVERY)
-            delay = GFS_DELAYS[k % len(GFS_DELAYS)] if run >= split_run_init(self.cfg) else 6.0
+            delay = 6.0
+            if run >= split_run_init(self.cfg):
+                delay = max(GFS_DELAYS[k % len(GFS_DELAYS)], self.cfg.live.gfs_meta.min_delay_hours)
             if lo < run + pd.Timedelta(hours=delay) <= hi:
                 out.append((run, delay))
         return out

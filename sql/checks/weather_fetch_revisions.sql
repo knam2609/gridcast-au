@@ -1,5 +1,6 @@
 -- M7: weather values fetched again (the fetch logs: M2's copy of the runs after the split,
--- the 6-hour GFS refetch, ERA5 refetches, the judgment) that differ from the stored rows,
+-- the live runs stored too early (migration 0014), the 6-hour GFS refetch, ERA5 refetches, the
+-- judgment) that differ from the stored rows,
 -- per dataset and purpose. A key stored on one side only (with values on the other) counts
 -- as differing. Reported (warn): the stored rows never change.
 WITH compared AS (
