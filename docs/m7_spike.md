@@ -143,6 +143,37 @@ The first poll (four runs) led to the rule "both domains' metadata"; the second 
 
 **What it means for the milestones already scored.** M2's headline, and M3's intervals built on it, assumed every run usable 6 hours after its initialisation; live, the 12 timed runs switched 5.84–8.34 h after, and the frozen 6 h was safe for 1 of them. M2 measured the cost of an 8-hour delay on the holdout ([`reports/m2_holdout.md`](../reports/m2_holdout.md), *Publication-delay sensitivity*): LightGBM C's pooled MAE 314.1 MW against 312.0, the same up to the 6 h lead and higher beyond it (for example 347.4 against 344.7 MW at 24 h). M3 has no such sensitivity.
 
+### 2.2 Step 6: two live runs stored too early, and a third poll
+
+**Found on 2026-12-25,** by the `weather_revised` alarm, before go-live. The feeds worker had used step 1's rule (30 minutes after both domains' metadata list the run, never before +6 h) since 22 Dec. By 28 Dec 03:29 UTC, 21 of its runs had their 6-hour refetch. 19 equalled it in all 60 rows. Two differed in all 60:
+
+| GFS run | Both domains listed it | Stored | Refetched | Rows that differ |
+|---|---|---|---|---|
+| 24 Dec 18Z | +6.09 h | +6.59 h | +12.68 h | 60 of 60 |
+| 25 Dec 00Z | +5.76 h | +6.26 h | +12.34 h | 60 of 60 |
+
+- **Most likely the fill-in was stored, before the API had switched.** The refetched values stayed equal to the API's (Melbourne, 296 polls, 25 Dec 13:20 to 26 Dec 13:55 UTC), so these runs changed once and then settled. The raw responses were not kept, so the fill-in itself cannot be shown.
+- **When the two runs switched is not known:** only that it was between the storing and the refetch.
+- No run had been published from; the rows were the feeds' only.
+
+**The third poll** ran every 5 minutes from 25 Dec 13:20 to 27 Dec 13:57 UTC (585 polls, no gap over 5 minutes 1 second), in a folder of its own:
+
+| GFS run | Last poll with the old values | First poll with the run's own | Both domains listed it | Listing minus the switch |
+|---|---|---|---|---|
+| 25 Dec 12Z | +6.10 h | **+6.18 h** | +7.01 h | +0.83 h |
+| 25 Dec 18Z | +6.76 h | **+6.85 h** | +7.01 h | +0.17 h |
+| 26 Dec 00Z | +6.35 h | **+6.43 h** | +6.10 h | **−0.33 h** |
+| 26 Dec 06Z | +5.76 h | **+5.85 h** | +7.10 h | +1.25 h |
+| 26 Dec 12Z | +5.79 h | **+5.87 h** | +7.12 h | +1.25 h |
+| 26 Dec 18Z | +5.87 h | **+5.96 h** | +7.62 h | +1.67 h |
+| 27 Dec 00Z | +6.46 h | **+6.54 h** | +6.54 h | 0.00 h |
+| 27 Dec 06Z | +6.54 h | **+6.62 h**, the rest at +6.71 h | +7.71 h | +1.08 h |
+
+- **All three polls time 20 switches,** from +5.84 h to +8.34 h. The listing came before the switch for 3 of them, by up to 0.33 h; for the two runs stored too early, by more than 0.5 h.
+- **A run can be published in two parts.** 27 Dec 06Z changed again one poll after its switch, and 25 Dec 12Z's second part showed one poll later in the next run's fill-in.
+- **`analyze` was corrected for this:** it took that second part for 25 Dec 18Z's own switch, at +0.26 h. A run's own switch is now looked for from 3 h after its initialisation, and a rule is safe only after the run's last change. The first two polls' tables do not change.
+- **Candidate rules on the 20 timed runs:** 30 minutes after both listings is safe for all 20, yet it failed on two runs that no poll timed. A 9-hour minimum is also safe for all 20, by at least 0.66 h. For the two bad runs it is not shown to be enough; 13 h would be.
+
 ## 3. Rerunning the frozen streams
 
 [`stream_reruns.py`](../scripts/spikes/m7/stream_reruns.py) runs the frozen code over the longest stored inputs, the continuous runs of the M3 and M4 holdouts, which end on 30 Sep 2026. At the judgment a live run will be about five months longer.
@@ -228,6 +259,12 @@ Re-asked after the second poll, which found both domains' metadata listing 2 of 
 - **Live: 30 minutes after both domains' metadata list the run** (checked every 5 minutes; never before `run_init` + 6 h; `available_at` = the time of the check that stores it). Safe for 12 of 12 timed runs; it would have stored at 7.75 h after initialisation at the median, 8.84 h at most (§2.1). Rejected: a fixed 9 hours (also safe for 12 of 12, but always 9 h, and a later run would be stored as fill-in); detecting the switch in the data (the earliest safe time, but more code, and no reference after downtime).
 - **Backfill: kept at 8 h.** It is near the live rule's median (7.75 h); 1 of the 12 runs switched after 8 h (+8.34 h). Rejected: 9 h.
 
+Re-asked in step 6, after two live runs were stored too early (2026-12-28; the user chose every recommendation; §2.2, plan §1):
+
+- **Live: the same rule, but never before `run_init` + 9 h** (`meta_30min_9h`). Rejected: a 13-hour minimum (it covers the latest the two bad runs can have switched, with weather up to 4 h older in every forecast); detecting the switch in the data (new code, and a fixed delay still needed after downtime); the rule unchanged.
+- **The two runs:** their rows move to the fetch log, and the refetched values take their place, usable from the refetch. Rejected: keeping them, disclosed.
+- **Backfill: kept at 8 h,** the difference from the live part disclosed. Rejected: 9 h there too.
+
 ## 7. Re-running
 
 ```
@@ -238,6 +275,8 @@ uv run python scripts/spikes/m7/weather_rule.py compare
 uv run python scripts/spikes/m7/weather_poll.py poll --until 2026-12-14T20:00   # every 10 min
 uv run python scripts/spikes/m7/weather_poll.py poll --until 2026-12-17T05:30   # the second poll
 uv run python scripts/spikes/m7/weather_poll.py analyze
+uv run python scripts/spikes/m7/weather_poll.py --folder weather_poll_3 poll --until 2026-12-27T14:00 --every 5  # §2.2
+uv run python scripts/spikes/m7/weather_poll.py --folder weather_poll_3 analyze
 uv run python scripts/spikes/m7/stream_reruns.py cqr                 # about 10 min
 uv run python scripts/spikes/m7/stream_reruns.py v2                  # about 1 min
 uv run python scripts/spikes/m7/cycle_timing.py

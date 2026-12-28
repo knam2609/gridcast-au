@@ -2,6 +2,13 @@
 
 Read this, then [`m7_plan.md`](m7_plan.md). For the M6 history, see [`m6_handoff.md`](m6_handoff.md) and [`m6_plan.md`](m6_plan.md).
 
+> **Update, 2026-12-28 (step 6: the live weather rule corrected before go-live; branch `m7-step6-go-live`, local):**
+> - **Found by the `weather_revised` alarm:** two of 21 live GFS runs (24 Dec 18Z, 25 Dec 00Z) had been stored with values that their refetch does not confirm, most likely before the API had switched ([`docs/m7_spike.md`](../m7_spike.md) §2.2). Go-live was held.
+> - **Decided** (plan §1, "Decided in step 6's second question round"): live runs are never stored before +9 h; the two runs' rows are replaced by their refetch (migration 0014); the backfill stays at 8 h, disclosed.
+> - **The restart test passed** (25 Dec).
+> - **Still open for the user:** automatic macOS installs.
+> - **Order from here:** migration 0014 on the main database (after a backup) → the worker's worktree to the new commit → O5 at the go-live commit → `gridcast live-backfill` → the worker in `full` mode.
+
 > **Update, 2026-12-23 (step 6 started: its question round; branch `m7-step6-go-live` from `main` at `93e1d8a`, local):**
 > - **Since step 5:** PR #8 merged (`93e1d8a`); the main database is at migration 0013; the worker (feeds only) and the watcher run from the worktree `gridcast-au-live`, pinned at `6999cec`. That folder is the running worker's code: never edit it or switch its branch; develop in the main checkout and move it with `make live-worktree`.
 > - **Decided** (plan §1, "Decided in step 6"): the alert limits stay; macOS goes to 27.3.1 before go-live, with O2 repeated in full afterwards; O5 runs again at the go-live commit; go-live follows as soon as these pass.

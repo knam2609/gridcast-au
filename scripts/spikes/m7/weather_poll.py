@@ -3,6 +3,7 @@
 usage:
   uv run python scripts/spikes/m7/weather_poll.py poll --until 2026-12-14T14:30 [--every 10]
   uv run python scripts/spikes/m7/weather_poll.py analyze
+  (step 6's third poll: add --folder weather_poll_3 before the mode)
 
 ``weather_rule.py`` showed that at ``run_init + 6 h`` (the frozen publication delay) the API
 still serves, for that run's valid hours, the values it fills in for unpublished runs. This
@@ -15,7 +16,7 @@ Open-Meteo's metadata of the two GFS domains behind ``gfs_seamless`` (``ncep_gfs
 ``analyze`` lists, per GFS run (frozen ``run_init``), the polls at which its values changed
 from the poll before (share of its values changed). Before a run is published, its values are
 a fill-in that follows the newest published run, so they change whenever an earlier run
-switches; the run's **own** switch is the first change at or after ``run_init`` that the
+switches; the run's **own** switch is the first change from 3 h after ``run_init`` that the
 previous run's values do not share. Beside it: the later changes and the hours polled after
 the switch, and the first poll whose metadata showed the run, per domain. The metadata's own
 ``last_run_availability_time`` is printed against that first sighting, and candidate storage
@@ -41,14 +42,21 @@ from gridcast.ingestion.weather import forecast_column, parse_forecasts
 DOMAINS = ("ncep_gfs013", "ncep_gfs025")
 META_URL = "https://api.open-meteo.com/data/{domain}/static/meta.json"
 SITE = "melbourne"
+# No GFS run is published this soon after its initialisation (the earliest switch seen: 5.84 h).
+# A change before it is an earlier run's, also when that run's own hours did not change with it
+# (an earlier run published in two parts, 2026-12-25 12Z).
+EARLIEST_SWITCH = pd.Timedelta(hours=3)
 
 
-def poll_root() -> Path:
+STEP1_FOLDER = "weather_poll"  # step 1's two polls
+
+
+def poll_root(folder: str = STEP1_FOLDER) -> Path:
     cfg = load_config()
-    return cfg.data_path(cfg.paths.interim_dir) / "m7_spike" / "weather_poll"
+    return cfg.data_path(cfg.paths.interim_dir) / "m7_spike" / folder
 
 
-def poll_once(client: httpx.Client) -> Path:
+def poll_once(client: httpx.Client, folder: str) -> Path:
     cfg = load_config()
     w = cfg.weather
     site = w.sites[SITE]
@@ -79,14 +87,14 @@ def poll_once(client: httpx.Client) -> Path:
                 "last_run_modification_time",
             )
         }
-    out = poll_root() / f"{requested_at:%Y%m%dT%H%M%SZ}.json"
+    out = poll_root(folder) / f"{requested_at:%Y%m%dT%H%M%SZ}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     payload = {"requested_at": requested_at.isoformat(), "meta": meta, "payload": resp.json()}
     out.write_text(json.dumps(payload))
     return out
 
 
-def poll(until: dt.datetime, every_min: int) -> int:
+def poll(until: dt.datetime, every_min: int, folder: str) -> int:
     cfg = load_config()
     with httpx.Client(
         headers={"User-Agent": cfg.weather.open_meteo.user_agent}, timeout=60
@@ -94,7 +102,7 @@ def poll(until: dt.datetime, every_min: int) -> int:
         while dt.datetime.now(dt.UTC) < until:
             started = time.monotonic()
             try:
-                path = poll_once(client)
+                path = poll_once(client, folder)
                 print(f"{dt.datetime.now(dt.UTC):%H:%M:%S} saved {path.name}", flush=True)
             except Exception as exc:  # keep polling through transient failures
                 print(f"{dt.datetime.now(dt.UTC):%H:%M:%S} failed: {exc}", flush=True)
@@ -102,11 +110,11 @@ def poll(until: dt.datetime, every_min: int) -> int:
     return 0
 
 
-def analyze() -> int:
+def analyze(folder: str) -> int:
     cfg = load_config()
     w = cfg.weather
     variables = list(w.variables)
-    files = sorted(p for p in poll_root().glob("*.json") if not p.name.startswith("._"))
+    files = sorted(p for p in poll_root(folder).glob("*.json") if not p.name.startswith("._"))
     if len(files) < 2:
         print("need at least two polls")
         return 1
@@ -159,7 +167,7 @@ def analyze() -> int:
     changes = share[share["share"] > 0]
     changed_at = set(zip(changes["run_init"], changes["poll"], strict=True))
 
-    # 2. per run: its own switch is the first change at or after run_init that the previous
+    # 2. per run: its own switch is the first change from 3 h after run_init that the previous
     # run's values do not share. A run's values before it is published are a fill-in that
     # follows the newest published run, so they change whenever an earlier run switches.
     step = pd.Timedelta(w.forecasts.run_every)
@@ -172,7 +180,7 @@ def analyze() -> int:
         notes, switch = [], None
         for p, s in zip(c["poll"], c["share"], strict=True):
             h = (at_of[p] - run) / hours
-            own = at_of[p] >= run and (run - step, p) not in changed_at
+            own = at_of[p] >= run + EARLIEST_SWITCH and (run - step, p) not in changed_at
             if own and switch is None:
                 switch = p
             notes.append(f"+{h:.2f} h {s:.2f}{' (own)' if own else ''}")
@@ -182,6 +190,7 @@ def analyze() -> int:
             row["last_old_h"] = (at_of[switch - 1] - run) / hours
             row["first_new_h"] = (at_of[switch] - run) / hours
             row["changes_after"] = int((c["poll"] > switch).sum())
+            row["settled_h"] = (at_of[c["poll"].max()] - run) / hours  # its last change
             row["polled_after_h"] = (last_at - at_of[switch]) / hours
         first_polls = []
         for domain in DOMAINS:
@@ -204,7 +213,7 @@ def analyze() -> int:
     print(t.drop(columns="both_unseen_last_h", errors="ignore").round(2).to_string())
 
     # 3. candidate storage rules, on the runs whose switch was timed to one poll. A rule is
-    # safe for a run if, even at its earliest, the API had already switched; it stores the
+    # safe for a run if, even at its earliest, the API had made its last change; it stores the
     # fill-in if a poll saw the rule allow storing while the API still served the old values;
     # otherwise the order fell inside one poll interval (unknown). For the metadata rules the
     # listing came after the poll before both domains listed the run, and by the poll that saw it.
@@ -213,21 +222,23 @@ def analyze() -> int:
             subset=["both_seen_h", "both_unseen_last_h"]
         )
         rules = {
-            "fixed 6 h (frozen)": (None, 6.0),
-            "fixed 8 h": (None, 8.0),
-            "fixed 9 h": (None, 9.0),
-            "both metadata": ("meta", 0.0),
-            "both metadata + 20 min": ("meta", 1 / 3),
-            "both metadata + 30 min": ("meta", 0.5),
+            "fixed 6 h (frozen)": (None, 6.0, 0.0),
+            "fixed 8 h": (None, 8.0, 0.0),
+            "fixed 9 h": (None, 9.0, 0.0),
+            "both metadata": ("meta", 0.0, 0.0),
+            "both metadata + 20 min": ("meta", 1 / 3, 0.0),
+            "both metadata + 30 min": ("meta", 0.5, 0.0),
+            "both metadata + 30 min, at least 9 h": ("meta", 0.5, 9.0),
         }
         eps = 1e-9
         out = []
-        for name, (kind, x) in rules.items():
+        for name, (kind, x, least) in rules.items():
             if kind is None:
                 early = late = pd.Series(x, index=timed.index)
             else:
-                early, late = timed["both_unseen_last_h"] + x, timed["both_seen_h"] + x
-            safe = early >= timed["first_new_h"] - eps
+                early = (timed["both_unseen_last_h"] + x).clip(lower=least)
+                late = (timed["both_seen_h"] + x).clip(lower=least)
+            safe = early >= timed["settled_h"] - eps
             fill_in = late <= timed["last_old_h"] + eps
             out.append(
                 {
@@ -269,6 +280,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    parser.add_argument(
+        "--folder", default=STEP1_FOLDER, help="under <data root>/interim/m7_spike/"
+    )
     sub = parser.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("poll")
     p.add_argument("--until", required=True, help="UTC, e.g. 2026-12-14T14:30")
@@ -277,8 +291,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.mode == "poll":
         until = dt.datetime.fromisoformat(args.until).replace(tzinfo=dt.UTC)
-        return poll(until, args.every)
-    return analyze()
+        return poll(until, args.every, args.folder)
+    return analyze(args.folder)
 
 
 if __name__ == "__main__":
