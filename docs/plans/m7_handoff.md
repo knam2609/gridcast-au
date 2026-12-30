@@ -2,6 +2,14 @@
 
 Read this, then [`m7_plan.md`](m7_plan.md). For the M6 history, see [`m6_handoff.md`](m6_handoff.md) and [`m6_plan.md`](m6_plan.md).
 
+> **Update, 2026-12-30 (step 6: LIVE since 30 Dec 2026; go-live commit `da2025c`):**
+> - **The backfill is complete** (4,351 issue times, 30 Sep 14:00 to 30 Dec 05:00 UTC; both checks passed) and is refused from now on. The worker runs in `full` mode (`GRIDCAST_LIVE_MODE=full` in `.env`) from `gridcast-au-live` at `da2025c`. Never edit that folder; later docs commits do not move it.
+> - **L opens at 30 Dec 05:30 UTC. The clock starts on 7 Jan 2027 at 00:00 NEM (6 Jan 14:00 UTC);** until then it is the burn-in.
+> - **O5 passed at the go-live commit** (plan §4, step 6).
+> - **`accuracy` has been open since the first live tick** (555.9 MW against 407.7; no input fault found, cause not isolated). It is reported, not acted on: the recipes are frozen.
+> - **Until the judgment:** update this handoff weekly; list every change of the code or the environment with its date and whether it changed an output; no macOS update without O2's repeat (plan §1, "Decided in step 6").
+> - **Next:** the 2027-02-01 retrain (by the worker, once ERA5 covers its cutoff), and step 7, the judgment code, committed before the judgment.
+
 > **Update, 2026-12-28 (step 6: the live weather rule corrected before go-live; branch `m7-step6-go-live`, local):**
 > - **Found by the `weather_revised` alarm:** two of 21 live GFS runs (24 Dec 18Z, 25 Dec 00Z) had been stored with values that their refetch does not confirm, most likely before the API had switched ([`docs/m7_spike.md`](../m7_spike.md) §2.2). Go-live was held.
 > - **Decided** (plan §1, "Decided in step 6's second question round"): live runs are never stored before +9 h; the two runs' rows are replaced by their refetch (migration 0014); the backfill stays at 8 h, disclosed.
